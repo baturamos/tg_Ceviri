@@ -17,10 +17,21 @@ BOT_TOKEN = os.environ.get("BOT_TOKEN", "9086618912:AAGMRUUYokHDIxH-t5AgozOtJcnE
 
 # Resmi Gemini API Ayarları
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.0-flash").strip()
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
 
-# Kalıcı HTTP oturumu (çok daha hızlı yanıt için)
+# Hızlı model sırası: önce en hızlı/sakin model, 503/hata verirse yedek model
+MODEL_LIST = list(dict.fromkeys([
+    "gemini-3.5-flash-lite",
+    GEMINI_MODEL,
+    "gemini-3.8-flash",
+]))
+
+# Kalıcı HTTP oturumu (bağlantıyı açık tutar, ciddi hız kazandırır)
 HTTP_SESSION = requests.Session()
+HTTP_SESSION.headers.update({
+    "Content-Type": "application/json",
+    "x-goog-api-key": GEMINI_API_KEY,
+})
 
 SESSION_NAME = "batuhan_userbot"
 BOT_SESSION = "batuhan_helper_bot"
@@ -65,7 +76,7 @@ MY_ID = None
 BOT_ID = None
 
 
-def stil_ornekleri_getir(limit=6):
+def stil_ornekleri_getir(limit=5):
     cur.execute(
         "SELECT gelen_mesaj, benim_cevabim FROM ornekler ORDER BY id DESC LIMIT ?",
         (limit,),
@@ -100,8 +111,9 @@ def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
     parts = [{"text": sistem}]
     if gorsel_bytes:
         img = Image.open(BytesIO(gorsel_bytes)).convert("RGB")
+        img.thumbnail((1024, 1024))
         buf = BytesIO()
-        img.save(buf, format="JPEG", quality=85)
+        img.save(buf, format="JPEG", quality=80)
         b64_img = base64.b64encode(buf.getvalue()).decode("utf-8")
         parts.append({
             "inline_data": {
@@ -110,36 +122,39 @@ def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
             }
         })
 
-    url = (
-        f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
-    )
-    headers = {
-        "Content-Type": "application/json",
-        "x-goog-api-key": GEMINI_API_KEY,
-    }
     payload = {
         "contents": [{"parts": parts}],
-        "generationConfig": {"temperature": 0.3},
+        "generationConfig": {
+            "temperature": 0.3,
+        },
     }
 
-    try:
-        resp = HTTP_SESSION.post(url, headers=headers, json=payload, timeout=20)
-        if resp.status_code != 200:
-            return f"❌ Gemini API Hatası ({resp.status_code}): {resp.text[:300]}"
-        data = resp.json()
-        metin = (
-            data.get("candidates", [{}])[0]
-            .get("content", {})
-            .get("parts", [{}])[0]
-            .get("text", "")
-            .strip()
+    son_hata = None
+    for model in MODEL_LIST:
+        url = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{model}:generateContent?key={GEMINI_API_KEY}"
         )
-        if not metin:
-            return "❌ Gemini boş yanıt döndürdü."
-        return metin.strip('"').strip("'")
-    except Exception as e:
-        return f"❌ Bağlantı hatası: {e}"
+        try:
+            resp = HTTP_SESSION.post(url, json=payload, timeout=8)
+            if resp.status_code == 200:
+                data = resp.json()
+                metin = (
+                    data.get("candidates", [{}])[0]
+                    .get("content", {})
+                    .get("parts", [{}])[0]
+                    .get("text", "")
+                    .strip()
+                )
+                if metin:
+                    return metin.strip('"').strip("'")
+                son_hata = f"Gemini ({model}) boş yanıt döndürdü."
+            else:
+                son_hata = f"Gemini API Hatası ({resp.status_code} - {model}): {resp.text[:200]}"
+        except Exception as e:
+            son_hata = f"Bağlantı hatası ({model}): {e}"
+
+    return f"❌ {son_hata}"
 
 
 user_client = TelegramClient(SESSION_NAME, API_ID, API_HASH)
@@ -297,7 +312,7 @@ async def main():
     BOT_ID = bot_me.id
 
     print(
-        f"Hazir! Kullanici: {me.first_name} ({MY_ID}), Bot: {bot_me.username} ({BOT_ID}) | Gemini Model: {GEMINI_MODEL}"
+        f"Hazir! Kullanici: {me.first_name} ({MY_ID}), Bot: {bot_me.username} ({BOT_ID}) | Modeller: {', '.join(MODEL_LIST)}"
     )
     await asyncio.gather(
         user_client.run_until_disconnected(),
