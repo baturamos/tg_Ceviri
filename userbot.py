@@ -11,24 +11,21 @@ from PIL import Image
 from telethon import TelegramClient, events, Button
 from telethon.sessions import StringSession
 
-# --- AYARLAR (Render Environment varsa oradan, yoksa buradan alır) ---
+# --- AYARLAR ---
 API_ID = int(os.environ.get("API_ID", "32876438"))
 API_HASH = os.environ.get("API_HASH", "c8a523e7d02cc60caf7d480e0bd4b7ff")
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "9086618912:AAGMRUUYokHDIxH-t5AgozOtJcnE7QKSL1Y")
 TG_SESSION = os.environ.get("TG_SESSION", "").strip()
 
-# Resmi Gemini API Ayarları
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite").strip()
 
-# Hızlı model sırası: önce en hızlı/sakin model, 503/hata verirse yedek model
 MODEL_LIST = list(dict.fromkeys([
     "gemini-3.5-flash-lite",
     GEMINI_MODEL,
     "gemini-3.8-flash",
 ]))
 
-# Kalıcı HTTP oturumu (bağlantıyı açık tutar, ciddi hız kazandırır)
 HTTP_SESSION = requests.Session()
 HTTP_SESSION.headers.update({
     "Content-Type": "application/json",
@@ -39,7 +36,6 @@ BOT_SESSION = "batuhan_helper_bot"
 DB_PATH = "stil_hafiza.db"
 
 
-# --- RENDER'IN 7/24 AYAKTA KALMASI İÇİN MİNİ WEB SUNUCUSU ---
 class HealthHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200)
@@ -58,7 +54,6 @@ def start_health_server():
 
 threading.Thread(target=start_health_server, daemon=True).start()
 
-# --- VERİTABANI ---
 conn = sqlite3.connect(DB_PATH, check_same_thread=False)
 cur = conn.cursor()
 cur.execute("""
@@ -125,9 +120,7 @@ def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
 
     payload = {
         "contents": [{"parts": parts}],
-        "generationConfig": {
-            "temperature": 0.3,
-        },
+        "generationConfig": {"temperature": 0.3},
     }
 
     son_hata = None
@@ -136,36 +129,40 @@ def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
             f"https://generativelanguage.googleapis.com/v1beta/models/"
             f"{model}:generateContent?key={GEMINI_API_KEY}"
         )
-        try:
-            resp = HTTP_SESSION.post(url, json=payload, timeout=8)
-            if resp.status_code == 200:
-                data = resp.json()
-                metin = (
-                    data.get("candidates", [{}])[0]
-                    .get("content", {})
-                    .get("parts", [{}])[0]
-                    .get("text", "")
-                    .strip()
-                )
-                if metin:
-                    return metin.strip('"').strip("'")
-                son_hata = f"Gemini ({model}) boş yanıt döndürdü."
-            else:
+        for _ in range(2):
+            try:
+                resp = HTTP_SESSION.post(url, json=payload, timeout=12)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    metin = (
+                        data.get("candidates", [{}])[0]
+                        .get("content", {})
+                        .get("parts", [{}])[0]
+                        .get("text", "")
+                        .strip()
+                    )
+                    if metin:
+                        return metin.strip('"').strip("'")
+                    son_hata = f"Gemini ({model}) boş yanıt döndürdü."
+                    break
+                if resp.status_code in (429, 503):
+                    son_hata = f"Gemini ({model}) {resp.status_code}"
+                    continue
                 son_hata = f"Gemini API Hatası ({resp.status_code} - {model}): {resp.text[:200]}"
-        except Exception as e:
-            son_hata = f"Bağlantı hatası ({model}): {e}"
+                break
+            except Exception as e:
+                son_hata = f"Bağlantı hatası ({model}): {e}"
+                continue
 
     return f"❌ {son_hata}"
 
 
-# Userbot StringSession ile başlar (Render sıfırlansa bile kapanmaz)
 user_client = TelegramClient(
     StringSession(TG_SESSION), API_ID, API_HASH
 ) if TG_SESSION else None
 bot_client = TelegramClient(BOT_SESSION, API_ID, API_HASH)
 
 
-# --- 1) CANLI GELEN ÇİNCE MESAJ / GÖRSELLERİ YAKALA ---
 def register_user_handlers():
     @user_client.on(events.NewMessage(incoming=True))
     async def gelen_mesaj_yakala(event):
@@ -208,7 +205,6 @@ def register_user_handlers():
             else:
                 await bot_client.send_message(MY_ID, ozet, buttons=butonlar)
 
-    # --- 2) KENDİ MESAJLARINDAN KONUŞMA TARZINI ÖĞREN ---
     @user_client.on(events.NewMessage(outgoing=True))
     async def kendi_stilini_ogren(event):
         if BOT_ID and event.chat_id == BOT_ID:
@@ -226,11 +222,10 @@ def register_user_handlers():
             son_gelen.pop(event.chat_id, None)
 
 
-# --- 3) BOTA YAZILAN /START VE İLETİLEN (FORWARD) MESAJLARI YAKALA ---
 @bot_client.on(events.NewMessage(incoming=True))
 async def bota_iletilen_mesaj(event):
     try:
-        if MY_ID and event.sender_id != MY_ID:
+        if BOT_ID and event.sender_id == BOT_ID:
             return
 
         metin = (event.raw_text or "").strip()
@@ -244,7 +239,7 @@ async def bota_iletilen_mesaj(event):
         if not metin and not gorsel_bytes:
             return
 
-        key = f"fwd_{event.id}"
+        key = f"fwd_{event.chat_id}_{event.id}"
         mesaj_hafiza[key] = {
             "chat_id": event.chat_id,
             "sender": "İletilen",
@@ -265,14 +260,11 @@ async def bota_iletilen_mesaj(event):
         else:
             await bot_client.send_message(event.chat_id, ozet, buttons=butonlar)
     except Exception as e:
-        print(f"İletilen mesaj hatası: {e}")
+        print(f"İletilen mesaj hatası: {e}", flush=True)
 
 
-# --- 4) BUTONLARA BASILDIĞINDA ---
 @bot_client.on(events.CallbackQuery)
 async def buton_tiklandi(event):
-    if MY_ID and event.sender_id != MY_ID:
-        return
     veri = event.data.decode("utf-8")
     if ":" not in veri:
         return
