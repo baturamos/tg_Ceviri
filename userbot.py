@@ -1,5 +1,6 @@
 import os
 import re
+import time
 import base64
 import sqlite3
 import asyncio
@@ -10,16 +11,42 @@ from io import BytesIO
 from PIL import Image
 from telethon import TelegramClient, events, Button
 
-# --- AYARLAR (Render Environment'tan okunur, kod içine anahtar yazılmaz) ---
-API_ID = int(os.environ.get("API_ID", "0"))
-API_HASH = os.environ.get("API_HASH", "")
-BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+# --- AYARLAR (Render Environment varsa oradan, yoksa buradan alır) ---
+API_ID = int(os.environ.get("API_ID", "32876438"))
+API_HASH = os.environ.get("API_HASH", "c8a523e7d02cc60caf7d480e0bd4b7ff")
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "9086618912:AAGMRUUYokHDIxH-t5AgozOtJcnE7QKSL1Y")
+
+# OpenRouter Ayarları (Sadece ücretsiz :free modeller kullanılır, para çekmez)
+OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
+ENV_MODEL = os.environ.get("OPENROUTER_MODEL", "").strip()
+
+TEXT_MODELS = list(dict.fromkeys([
+    m for m in [
+        ENV_MODEL,
+        "openrouter/free",
+        "google/gemma-3-27b-it:free",
+        "google/gemma-3-12b-it:free",
+        "qwen/qwen3-8b:free",
+        "mistralai/mistral-7b-instruct:free",
+    ]
+    if m
+]))
+
+VISION_MODELS = list(dict.fromkeys([
+    m for m in [
+        "google/gemma-3-27b-it:free",
+        "google/gemma-3-12b-it:free",
+        "openrouter/free",
+    ]
+    if m
+]))
+
+OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 
 SESSION_NAME = "batuhan_userbot"
 BOT_SESSION = "batuhan_helper_bot"
 DB_PATH = "stil_hafiza.db"
+
 
 # --- RENDER'IN 7/24 AYAKTA KALMASI İÇİN MİNİ WEB SUNUCUSU ---
 class HealthHandler(BaseHTTPRequestHandler):
@@ -27,13 +54,16 @@ class HealthHandler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.end_headers()
         self.wfile.write(b"OK - Bot calisiyor")
+
     def log_message(self, format, *args):
         return
+
 
 def start_health_server():
     port = int(os.environ.get("PORT", "10000"))
     server = HTTPServer(("0.0.0.0", port), HealthHandler)
     server.serve_forever()
+
 
 threading.Thread(target=start_health_server, daemon=True).start()
 
@@ -56,78 +86,106 @@ mesaj_hafiza = {}
 MY_ID = None
 BOT_ID = None
 
+
 def stil_ornekleri_getir(limit=6):
-    cur.execute("SELECT gelen_mesaj, benim_cevabim FROM ornekler ORDER BY id DESC LIMIT ?", (limit,))
+    cur.execute(
+        "SELECT gelen_mesaj, benim_cevabim FROM ornekler ORDER BY id DESC LIMIT ?",
+        (limit,),
+    )
     rows = cur.fetchall()
     if not rows:
         return "Henüz kayıtlı örnek yok. Doğal, samimi, sizli-bizli bir Türkçe kullan."
     return "\n".join([f"- Karşıdaki: {g}\n  Benim cevabım: {c}" for g, c in rows])
 
-def cince_var_mi(text):
-    return bool(text and re.search(r'[\u4e00-\u9fff]', text))
 
-def yanit_metnini_cikar(data):
-    if isinstance(data, dict):
-        candidates = data.get("candidates", [])
-        if candidates and isinstance(candidates, list):
-            parts = candidates[0].get("content", {}).get("parts", [])
-            parcalar = [p.get("text", "") for p in parts if isinstance(p, dict) and p.get("text")]
-            if parcalar:
-                return "\n".join(parcalar).strip()
-        if "text" in data and isinstance(data["text"], str):
-            return data["text"].strip()
-    return str(data)
+def cince_var_mi(text):
+    return bool(text and re.search(r"[\u4e00-\u9fff]", text))
+
 
 def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
-    if not GEMINI_API_KEY:
-        return "Hata: GEMINI_API_KEY tanımlı değil. Render Environment Variables kısmına ekleyin."
-    try:
-        ornekler = stil_ornekleri_getir()
-        sistem = (
-            "Sen sadece doğrudan kopyalanıp gönderilecek nihai metni üreten bir araçsın.\n"
-            "KESİN KURALLAR:\n"
-            "- Asla 'Şöyle yaz:', 'Önerilen cevap:', 'Çeviri:', 'Merhaba Batuhan' gibi giriş/çıkış cümlesi veya açıklama ekleme.\n"
-            "- Metnin başına veya sonuna tırnak işareti koyma.\n"
-            "- Çeviri istendiyse sadece net ve doğal Türkçesini yaz.\n"
-            "- Cevap önerisi istendiyse sadece karşı tarafa doğrudan yapıştırılıp gönderilecek samimi, doğal Türkçe mesajı yaz.\n"
-            "- Aşağıdaki konuşma örneklerindeki üslubu kullan:\n"
-            f"{ornekler}\n\n"
-            f"Görev:\n{prompt_metni}"
-        )
+    if not OPENROUTER_API_KEY:
+        return "❌ Render Environment'ta OPENROUTER_API_KEY tanımlı değil!"
 
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
+    ornekler = stil_ornekleri_getir()
+    sistem = (
+        "Sen sadece doğrudan kopyalanıp gönderilecek nihai metni üreten bir araçsın.\n"
+        "KESİN KURALLAR:\n"
+        "- Asla 'Şöyle yaz:', 'Önerilen cevap:', 'Çeviri:', 'Merhaba Batuhan' gibi giriş/çıkış cümlesi veya açıklama ekleme.\n"
+        "- Metnin başına veya sonuna tırnak işareti koyma.\n"
+        "- Çeviri istendiyse sadece net ve doğal Türkçesini yaz.\n"
+        "- Cevap önerisi istendiyse sadece karşı tarafa doğrudan yapıştırılıp gönderilecek samimi, doğal Türkçe mesajı yaz.\n"
+        "- Aşağıdaki konuşma örneklerindeki üslubu kullan:\n"
+        f"{ornekler}\n\n"
+        f"Görev:\n{prompt_metni}"
+    )
 
-        parts = [{"text": sistem}]
-        if gorsel_bytes:
-            img = Image.open(BytesIO(gorsel_bytes)).convert("RGB")
-            buf = BytesIO()
-            img.save(buf, format="JPEG", quality=85)
-            b64_img = base64.b64encode(buf.getvalue()).decode("utf-8")
-            parts.append({
-                "inlineData": {
-                    "mimeType": "image/jpeg",
-                    "data": b64_img
-                }
-            })
+    if gorsel_bytes:
+        img = Image.open(BytesIO(gorsel_bytes)).convert("RGB")
+        buf = BytesIO()
+        img.save(buf, format="JPEG", quality=85)
+        b64_img = base64.b64encode(buf.getvalue()).decode("utf-8")
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": sistem},
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:image/jpeg;base64,{b64_img}"},
+                    },
+                ],
+            }
+        ]
+        modeller = VISION_MODELS
+    else:
+        messages = [{"role": "user", "content": sistem}]
+        modeller = TEXT_MODELS
 
-        payload = {
-            "contents": [
-                {"parts": parts}
-            ]
-        }
+    headers = {
+        "Authorization": f"Bearer {OPENROUTER_API_KEY}",
+        "Content-Type": "application/json",
+    }
 
-        headers = {"Content-Type": "application/json"}
-        resp = requests.post(url, headers=headers, json=payload, timeout=60)
-        if resp.status_code != 200:
-            return f"API Hatası ({resp.status_code}): {resp.text}"
-        return yanit_metnini_cikar(resp.json()).strip().strip('"').strip("'")
-    except Exception as e:
-        return f"Bir hata oluştu: {e}"
+    son_hata = None
+    for model in modeller:
+        try:
+            payload = {
+                "model": model,
+                "messages": messages,
+                "temperature": 0.4,
+            }
+            resp = requests.post(
+                OPENROUTER_URL, headers=headers, json=payload, timeout=30
+            )
+            if resp.status_code != 200:
+                son_hata = f"OpenRouter ({model}) {resp.status_code}: {resp.text[:200]}"
+                print(son_hata)
+                time.sleep(1.5)
+                continue
+
+            data = resp.json()
+            metin = (
+                data.get("choices", [{}])[0]
+                .get("message", {})
+                .get("content", "")
+                .strip()
+            )
+            if metin:
+                return metin.strip('"').strip("'")
+            son_hata = f"OpenRouter ({model}) boş yanıt döndürdü."
+        except Exception as e:
+            son_hata = f"OpenRouter ({model}) hatası: {e}"
+            print(son_hata)
+            time.sleep(1.5)
+
+    return f"❌ Tüm ücretsiz modeller başarısız: {son_hata}"
+
 
 user_client = TelegramClient(SESSION_NAME, API_ID, API_HASH)
 bot_client = TelegramClient(BOT_SESSION, API_ID, API_HASH)
 
-# --- 1) CANLI GELEN ÇİNCE MESAJ / GÖRSELLERİ GİZLİCE YAKALA ---
+
+# --- 1) CANLI GELEN ÇİNCE MESAJ / GÖRSELLERİ GİZLİCE YAKALA (DÖNGÜ KORUMALI) ---
 @user_client.on(events.NewMessage(incoming=True))
 async def gelen_mesaj_yakala(event):
     if event.is_channel and not event.is_group:
@@ -153,19 +211,22 @@ async def gelen_mesaj_yakala(event):
             "chat_id": MY_ID,
             "sender": isim,
             "text": metin,
-            "photo": gorsel_bytes
+            "photo": gorsel_bytes,
         }
         butonlar = [
             [
                 Button.inline("🇹🇷 Çevir / Hesapla", data=f"tr:{key}"),
-                Button.inline("💡 Cevap Öner", data=f"re:{key}")
+                Button.inline("💡 Cevap Öner", data=f"re:{key}"),
             ]
         ]
         ozet = f"📩 **{isim}** bir mesaj/görsel gönderdi:\n{metin if metin else '📷 [Görsel]'}"
         if gorsel_bytes:
-            await bot_client.send_file(MY_ID, BytesIO(gorsel_bytes), caption=ozet, buttons=butonlar)
+            await bot_client.send_file(
+                MY_ID, BytesIO(gorsel_bytes), caption=ozet, buttons=butonlar
+            )
         else:
             await bot_client.send_message(MY_ID, ozet, buttons=butonlar)
+
 
 # --- 2) KENDİ MESAJLARINDAN KONUŞMA TARZINI ÖĞREN ---
 @user_client.on(events.NewMessage(outgoing=True))
@@ -179,12 +240,13 @@ async def kendi_stilini_ogren(event):
     if onceki and len(metin) > 3:
         cur.execute(
             "INSERT INTO ornekler (chat_id, gelen_mesaj, benim_cevabim) VALUES (?, ?, ?)",
-            (event.chat_id, onceki, metin)
+            (event.chat_id, onceki, metin),
         )
         conn.commit()
         son_gelen.pop(event.chat_id, None)
 
-# --- 3) BOTA YAZILAN /START VE İLETİLEN (FORWARD) MESAJLARI YAKALA ---
+
+# --- 3) BOTA YAZILAN /START VE İLETİLEN (FORWARD) ESKİ MESAJLARI YAKALA ---
 @bot_client.on(events.NewMessage(incoming=True))
 async def bota_iletilen_mesaj(event):
     try:
@@ -193,7 +255,9 @@ async def bota_iletilen_mesaj(event):
 
         metin = (event.raw_text or "").strip()
         if metin == "/start":
-            await event.reply("Hazırım! Bana bir mesaj veya görsel ilet, hemen çeviri ve cevap butonlarını çıkarayım.")
+            await event.reply(
+                "Hazırım! Bana bir mesaj veya görsel ilet, hemen çeviri ve cevap butonlarını çıkarayım."
+            )
             return
 
         gorsel_bytes = await event.download_media(bytes) if event.photo else None
@@ -205,21 +269,24 @@ async def bota_iletilen_mesaj(event):
             "chat_id": event.chat_id,
             "sender": "İletilen",
             "text": metin,
-            "photo": gorsel_bytes
+            "photo": gorsel_bytes,
         }
         butonlar = [
             [
                 Button.inline("🇹🇷 Çevir / Hesapla", data=f"tr:{key}"),
-                Button.inline("💡 Cevap Öner", data=f"re:{key}")
+                Button.inline("💡 Cevap Öner", data=f"re:{key}"),
             ]
         ]
         ozet = f"📩 İletilen mesaj alındı:\n{metin if metin else '📷 [Görsel]'}"
         if gorsel_bytes:
-            await bot_client.send_file(event.chat_id, BytesIO(gorsel_bytes), caption=ozet, buttons=butonlar)
+            await bot_client.send_file(
+                event.chat_id, BytesIO(gorsel_bytes), caption=ozet, buttons=butonlar
+            )
         else:
             await bot_client.send_message(event.chat_id, ozet, buttons=butonlar)
     except Exception as e:
         print(f"İletilen mesaj hatası: {e}")
+
 
 # --- 4) BUTONLARA BASILDIĞINDA ---
 @bot_client.on(events.CallbackQuery)
@@ -236,18 +303,24 @@ async def buton_tiklandi(event):
         return
 
     await event.answer("Hazırlanıyor...")
+    loop = asyncio.get_running_loop()
     if islem == "tr":
-        sonuc = ai_cevap_uret(
+        sonuc = await loop.run_in_executor(
+            None,
+            ai_cevap_uret,
             f"Bu mesajı/görseli net Türkçeye çevir. Rakam/hesap varsa doğruluğunu kontrol et. Sadece çeviriyi yaz, açıklama ekleme.\nMetin: {kayit['text']}",
-            gorsel_bytes=kayit["photo"]
+            kayit["photo"],
         )
         await bot_client.send_message(kayit["chat_id"], sonuc)
     elif islem == "re":
-        sonuc = ai_cevap_uret(
+        sonuc = await loop.run_in_executor(
+            None,
+            ai_cevap_uret,
             f"Aşağıdaki mesaja/görsele benim ağız yapımda, doğal bir cevap yaz. Sadece kopyalayıp gönderilecek mesajın kendisini yaz, başka hiçbir şey yazma.\nMüşteri mesajı: {kayit['text']}",
-            gorsel_bytes=kayit["photo"]
+            kayit["photo"],
         )
         await bot_client.send_message(kayit["chat_id"], sonuc)
+
 
 async def main():
     global MY_ID, BOT_ID
@@ -259,10 +332,13 @@ async def main():
     bot_me = await bot_client.get_me()
     BOT_ID = bot_me.id
 
-    print(f"Hazir! Kullanici: {me.first_name} ({MY_ID}), Bot: {bot_me.username} ({BOT_ID})")
+    print(
+        f"Hazir! Kullanici: {me.first_name} ({MY_ID}), Bot: {bot_me.username} ({BOT_ID}) | OpenRouter: {'OK' if OPENROUTER_API_KEY else 'EKSIK'}"
+    )
     await asyncio.gather(
         user_client.run_until_disconnected(),
-        bot_client.run_until_disconnected()
+        bot_client.run_until_disconnected(),
     )
+
 
 asyncio.run(main())
