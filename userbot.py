@@ -1,5 +1,6 @@
 import os
 import re
+import time
 import base64
 import sqlite3
 import asyncio
@@ -57,6 +58,7 @@ son_gelen = {}
 mesaj_hafiza = {}
 MY_ID = None
 BOT_ID = None
+AKTIF_MODELLER = []
 
 def stil_ornekleri_getir(limit=6):
     cur.execute("SELECT gelen_mesaj, benim_cevabim FROM ornekler ORDER BY id DESC LIMIT ?", (limit,))
@@ -67,6 +69,39 @@ def stil_ornekleri_getir(limit=6):
 
 def cince_var_mi(text):
     return bool(text and re.search(r'[\u4e00-\u9fff]', text))
+
+def kullanilabilir_modelleri_bul():
+    global AKTIF_MODELLER
+    if AKTIF_MODELLER:
+        return AKTIF_MODELLER
+    try:
+        r = requests.get(
+            "https://generativelanguage.googleapis.com/v1beta/models",
+            headers={"x-goog-api-key": GEMINI_API_KEY.strip()},
+            timeout=15
+        )
+        if r.status_code == 200:
+            liste = []
+            for m in r.json().get("models", []):
+                ad = m.get("name", "").replace("models/", "")
+                yontemler = m.get("supportedGenerationMethods", [])
+                if "generateContent" in yontemler and "gemini" in ad and "tts" not in ad and "imagen" not in ad and "embedding" not in ad:
+                    liste.append(ad)
+            # Flash ve Lite modellerini öne al (daha hızlı ve yoğunluğa takılmaz)
+            def oncelik(x):
+                if "flash-lite" in x: return 0
+                if "flash" in x: return 1
+                if "hydrogen" in x: return 2
+                if "pro" in x: return 3
+                return 4
+            liste.sort(key=oncelik)
+            if liste:
+                AKTIF_MODELLER = liste
+                print("Bulunan aktif modeller:", AKTIF_MODELLER)
+                return AKTIF_MODELLER
+    except Exception as e:
+        print("Model listesi alinamadi:", e)
+    return ["gemini-4-hydrogen", "gemini-4-flash", "gemini-3-flash-preview", "gemini-3.1-flash-lite-preview"]
 
 def yanit_metnini_cikar(data):
     if isinstance(data, dict):
@@ -119,34 +154,39 @@ def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
             "Content-Type": "application/json",
             "x-goog-api-key": GEMINI_API_KEY.strip()
         }
-
         payload = {"contents": [{"parts": parts}]}
         hatalar = []
 
-        # 1) Önce standart generateContent modellerini dene
-        for m in ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash", "gemini-1.5-flash"]:
+        # 1) Google'dan otomatik çekilen aktif generateContent modellerini dene
+        modeller = kullanilabilir_modelleri_bul()
+        for m in modeller:
+            if any(eski in m for eski in ["gemini-2.5", "gemini-2.0", "gemini-1.5"]):
+                continue
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent"
             resp = requests.post(url, headers=headers, json=payload, timeout=45)
             if resp.status_code == 200:
                 data = resp.json()
                 return data["candidates"][0]["content"]["parts"][0]["text"].strip()
-            hatalar.append(f"[{m}: {resp.status_code}] {resp.text[:120]}")
+            hatalar.append(f"[{m}: {resp.status_code}] {resp.text[:100]}")
 
-        # 2) Hepsi başarısız olursa interactions endpoint (farklı modellerle)
+        # 2) Yedek: interactions endpoint (503 yoğunluk olursa 2 kez tekrar dener)
         int_input = sistem if not b64_img else [
             {"type": "text", "text": sistem},
             {"type": "image", "data": b64_img, "mime_type": "image/jpeg"}
         ]
-        for m in ["gemini-2.5-flash", "gemini-4-hydrogen"]:
+        for deneme in range(2):
             resp = requests.post(
                 "https://generativelanguage.googleapis.com/v1beta/interactions",
                 headers=headers,
-                json={"model": m, "input": int_input},
+                json={"model": "gemini-4-hydrogen", "input": int_input},
                 timeout=45
             )
             if resp.status_code == 200:
                 return yanit_metnini_cikar(resp.json())
-            hatalar.append(f"[int-{m}: {resp.status_code}] {resp.text[:120]}")
+            if resp.status_code == 503 and deneme == 0:
+                time.sleep(2)
+                continue
+            hatalar.append(f"[int-hydrogen: {resp.status_code}] {resp.text[:100]}")
 
         return "Tüm modeller hata verdi:\n" + "\n".join(hatalar)
     except Exception as e:
