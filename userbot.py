@@ -85,12 +85,16 @@ def stil_ornekleri_getir(limit=5):
     )
     rows = cur.fetchall()
     if not rows:
-        return "Henüz kayıtlı örnek yok. Doğal, samimi ve akıcı bir Türkçe kullan."
+        return "Henüz kayıtlı örnek yok. Sıcak, samimi, 'siz'li bizli ve akıcı bir Türkçe kullan."
     return "\n".join([f"- Karşıdaki: {g}\n  Benim cevabım: {c}" for g, c in rows])
 
 
 def cince_var_mi(text):
     return bool(text and re.search(r"[\u4e00-\u9fff]", text))
+
+
+def para_birimi_duzelt(text):
+    return re.sub(r"\bTL\b", "lira", text, flags=re.IGNORECASE).strip()
 
 
 def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
@@ -99,10 +103,17 @@ def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
 
     ornekler = stil_ornekleri_getir()
     sistem = (
-        "Sen Çince/İngilizce mesajları Türkiye'de gerçek bir insanın günlük hayatta konuşacağı "
-        "şekilde doğal, akıcı ve net Türkçe'ye çeviren/yanıtlayan bir asistansın.\n\n"
+        "Sen Çince/İngilizce mesajları ve görselleri Türkiye'de çok sıcakkanlı, güven veren, "
+        "güler yüzlü ve doğal konuşan bir müşteri hizmetleri yetkilisi gibi Türkçeye çeviren "
+        "ve yanıtlayan bir asistansın.\n\n"
         "KESİN KURALLAR:\n"
-        "- ASLA kelime kelime (motamot) veya devrik çeviri yapma.\n"
+        "- ASLA kelime kelime (motamot) veya devrik çeviri yapma. Cümleyi istediğin gibi yeniden kurgula; "
+        "yeter ki asıl anlatılmak istenen mesaj, bilgi veya rica birebir korunsun.\n"
+        "- Üslubun kesinlikle 'siz'li bizli, saygılı ama soğuk/resmi olmayan; sanki karşındakiyle "
+        "telefonda samimi ve yardımcı olmaya odaklı konuşuyormuşsun gibi sıcak ve doğal olsun.\n"
+        "- Robotik veya kitabi müşteri hizmetleri klişeleri (örn. 'Size yardımcı olmaktan memnuniyet duyarım') "
+        "yerine günlük konuşmada gerçekten kullanılan akıcı ve sıcak ifadeler seç.\n"
+        "- Para birimlerini asla 'tele' yazma; 'TL' geçiyorsa 'lira' olarak yaz (örn. 1000 TL -> bin lira).\n"
         "- Asla 'Çeviri:', 'Önerilen cevap:', 'Şöyle yaz:' gibi giriş/çıkış cümlesi ekleme.\n"
         "- Tırnak işareti koyma.\n"
         "- Sadece doğrudan kopyalanıp gönderilecek nihai Türkçe metni yaz.\n\n"
@@ -126,7 +137,7 @@ def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
 
     payload = {
         "contents": [{"parts": parts}],
-        "generationConfig": {"temperature": 0.3},
+        "generationConfig": {"temperature": 0.45},
     }
 
     son_hata = None
@@ -148,7 +159,7 @@ def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
                         .strip()
                     )
                     if metin:
-                        return metin.strip('"').strip("'")
+                        return para_birimi_duzelt(metin.strip('"').strip("'"))
                     son_hata = f"Gemini ({model}) boş yanıt döndürdü."
                     break
                 if resp.status_code in (429, 503):
@@ -287,7 +298,7 @@ async def buton_tiklandi(event):
             sonuc = await loop.run_in_executor(
                 None,
                 ai_cevap_uret,
-                f"Bu mesajı/görseli net, devrik olmayan ve doğal Türkçeye çevir. Rakam/hesap varsa doğruluğunu kontrol et. Sadece çeviriyi yaz, açıklama ekleme.\nMetin: {kayit['text']}",
+                f"Bu mesajı/görseli kelime kelime çevirmeden, anlamını birebir koruyarak sıcak, samimi ve 'siz'li bizli bir müşteri hizmetleri yetkilisi gibi doğal Türkçeye çevir. Rakam/hesap varsa doğruluğunu kontrol et. Sadece çeviriyi yaz, açıklama ekleme.\nMetin: {kayit['text']}",
                 kayit["photo"],
             )
             await bot_client.send_message(kayit["chat_id"], sonuc)
@@ -295,7 +306,7 @@ async def buton_tiklandi(event):
             sonuc = await loop.run_in_executor(
                 None,
                 ai_cevap_uret,
-                f"Aşağıdaki mesaja/görsele benim ağız yapımda, doğal bir cevap yaz. Sadece kopyalayıp gönderilecek mesajın kendisini yaz, başka hiçbir şey yazma.\nMüşteri mesajı: {kayit['text']}",
+                f"Aşağıdaki mesaja/görsele sıcak, samimi, güven veren ve 'siz'li bizli bir müşteri hizmetleri yetkilisi ağzıyla doğal bir cevap yaz. Sadece kopyalayıp gönderilecek mesajın kendisini yaz, başka hiçbir şey yazma.\nMüşteri mesajı: {kayit['text']}",
                 kayit["photo"],
             )
             await bot_client.send_message(kayit["chat_id"], sonuc)
