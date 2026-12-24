@@ -21,7 +21,12 @@ K2 = "PrVnrTQHjXi_2hOnWrG3d-U0dugbw"
 GEMINI_API_KEY = K1 + K2
 
 # Ana model yoğunluk hatası (503) verirse sırayla yedekleri dener
-GEMINI_MODELS = ["gemini-2.5-flash", "gemini-4-hydrogen"]
+GEMINI_MODELS = [
+    "gemini-2.5-flash",
+    "gemini-2.0-flash",
+    "gemini-1.5-flash",
+    "gemini-4-hydrogen"
+]
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 
 SESSION_NAME = "batuhan_userbot"
