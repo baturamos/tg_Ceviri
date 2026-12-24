@@ -23,9 +23,9 @@ ENV_MODEL = os.environ.get("OPENROUTER_MODEL", "").strip()
 # Çince -> Türkçe çeviride en başarılı ücretsiz modeller (biri 429/404 verirse sıradakine geçer)
 TEXT_MODELS = list(dict.fromkeys([
     m for m in [
-        "google/gemma-3-27b-it:free",
         "deepseek/deepseek-chat-v3-0324:free",
-        "google/gemma-3-12b-it:free",
+        "google/gemma-3-27b-it:free",
+        "qwen/qwen3-235b-a22b:free",
         ENV_MODEL,
         "openrouter/free",
     ]
@@ -94,7 +94,7 @@ def stil_ornekleri_getir(limit=6):
     )
     rows = cur.fetchall()
     if not rows:
-        return "Henüz kayıtlı örnek yok. Doğal, samimi, sizli-bizli bir Türkçe kullan."
+        return "Henüz kayıtlı örnek yok. Doğal, samimi ve akıcı bir Türkçe kullan."
     return "\n".join([f"- Karşıdaki: {g}\n  Benim cevabım: {c}" for g, c in rows])
 
 
@@ -108,14 +108,18 @@ def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
 
     ornekler = stil_ornekleri_getir()
     sistem = (
-        "Sen sadece doğrudan kopyalanıp gönderilecek nihai metni üreten bir araçsın.\n"
+        "Sen Çince/İngilizce mesajları Türkiye'de gerçek bir insanın günlük hayatta konuşacağı "
+        "şekilde doğal, akıcı ve net Türkçe'ye çeviren/yanıtlayan bir asistansın.\n\n"
         "KESİN KURALLAR:\n"
-        "- Asla 'Şöyle yaz:', 'Önerilen cevap:', 'Çeviri:', 'Merhaba Batuhan' gibi giriş/çıkış cümlesi veya açıklama ekleme.\n"
-        "- Metnin başına veya sonuna tırnak işareti koyma.\n"
-        "- Çeviri istendiyse sadece net, devrik olmayan ve tamamen doğal Türkçesini yaz.\n"
-        "- Cevap önerisi istendiyse sadece karşı tarafa doğrudan yapıştırılıp gönderilecek samimi, doğal Türkçe mesajı yaz.\n"
-        "- Aşağıdaki konuşma örneklerindeki üslubu kullan:\n"
-        f"{ornekler}\n\n"
+        "- ASLA kelime kelime (motamot) veya devrik çeviri yapma. 'Büyük bir tahsil yolu', 'bir gecede', "
+        "'dengeniz', 'bakiyeniz hata yaparak dondurulmuş' gibi robotik ifadeler YASAK.\n"
+        "- Doğru çeviri örneği:\n"
+        "  Çince: 你需要交保证金解锁余额提款，你的余额因为你的错误提款被冻结，现在需要解决这个问题，一旦解锁，我已经理身份帮你申请了大额提款通道，一次性提款所有资金，这样就不会再有任何问题了\n"
+        "  Doğru Türkçe: Hatalı çekim yaptığın için bakiyen donduruldu. Çekim kilidini açmak için teminat yatırman gerekiyor, önce bu sorunu çözelim. Kilit açıldıktan sonra ben yönetici kimliğimle senin için yüksek limitli çekim kanalı açtım; tüm paranı tek seferde çekebilirsin, bir daha hiçbir sorun yaşamazsın.\n"
+        "- Asla 'Çeviri:', 'Önerilen cevap:', 'Şöyle yaz:' gibi giriş/çıkış cümlesi ekleme.\n"
+        "- Tırnak işareti koyma.\n"
+        "- Sadece doğrudan gönderilecek nihai Türkçe metni yaz.\n\n"
+        f"Ek konuşma tarzı örnekleri:\n{ornekler}\n\n"
         f"Görev:\n{prompt_metni}"
     )
 
