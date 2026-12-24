@@ -52,10 +52,11 @@ CREATE TABLE IF NOT EXISTS ornekler (
 """)
 conn.commit()
 
-# Geçici hafıza
+# Geçici hafıza ve kimlikler
 son_gelen = {}
 mesaj_hafiza = {}
 MY_ID = None
+BOT_ID = None
 
 def stil_ornekleri_getir(limit=6):
     cur.execute("SELECT gelen_mesaj, benim_cevabim FROM ornekler ORDER BY id DESC LIMIT ?", (limit,))
@@ -90,12 +91,21 @@ def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
 user_client = TelegramClient(SESSION_NAME, API_ID, API_HASH)
 bot_client = TelegramClient(BOT_SESSION, API_ID, API_HASH)
 
-# --- 1) CANLI GELEN ÇİNCE MESAJ / GÖRSELLERİ GİZLİCE YAKALA ---
+# --- 1) CANLI GELEN ÇİNCE MESAJ / GÖRSELLERİ GİZLİCE YAKALA (DÖNGÜ KORUMALI) ---
 @user_client.on(events.NewMessage(incoming=True))
 async def gelen_mesaj_yakala(event):
+    # Kanalları atla
     if event.is_channel and not event.is_group:
         return
+    # Kendi hesabımızı veya kendi botumuzu kesinlikle yoksay
     if MY_ID and event.sender_id == MY_ID:
+        return
+    if BOT_ID and (event.sender_id == BOT_ID or event.chat_id == BOT_ID):
+        return
+
+    sender = await event.get_sender()
+    # Başka botlardan gelen mesajları yoksay (sonsuz döngü önlemi)
+    if getattr(sender, "bot", False):
         return
 
     metin = (event.raw_text or "").strip()
@@ -104,7 +114,6 @@ async def gelen_mesaj_yakala(event):
 
     gorsel_bytes = await event.download_media(bytes) if event.photo else None
     if cince_var_mi(metin) or gorsel_bytes:
-        sender = await event.get_sender()
         isim = getattr(sender, "first_name", "Bilinmeyen")
         key = f"{event.chat_id}_{event.id}"
         mesaj_hafiza[key] = {
@@ -128,6 +137,8 @@ async def gelen_mesaj_yakala(event):
 # --- 2) KENDİ MESAJLARINDAN KONUŞMA TARZINI ÖĞREN ---
 @user_client.on(events.NewMessage(outgoing=True))
 async def kendi_stilini_ogren(event):
+    if BOT_ID and event.chat_id == BOT_ID:
+        return
     metin = (event.raw_text or "").strip()
     if not metin or metin.startswith("."):
         return
@@ -204,12 +215,16 @@ async def buton_tiklandi(event):
         await bot_client.send_message(event.sender_id, f"💡 **Önerilen Cevap ({kayit['sender']}):**\n{sonuc}")
 
 async def main():
-    global MY_ID
+    global MY_ID, BOT_ID
     await user_client.start()
     me = await user_client.get_me()
     MY_ID = me.id
+
     await bot_client.start(bot_token=BOT_TOKEN)
-    print(f"Userbot ve butonlu bot hazir! Kullanici: {me.first_name} ({MY_ID})")
+    bot_me = await bot_client.get_me()
+    BOT_ID = bot_me.id
+
+    print(f"Userbot ve butonlu bot hazir! Kullanici: {me.first_name} ({MY_ID}), Bot: {bot_me.username} ({BOT_ID})")
     await bot_client.run_until_disconnected()
 
 asyncio.run(main())
