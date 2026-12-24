@@ -68,7 +68,6 @@ def cince_var_mi(text):
     return bool(text and re.search(r'[\u4e00-\u9fff]', text))
 
 def yanit_metnini_cikar(data):
-    # Interactions API yanıtındaki metni güvenli şekilde çek
     if isinstance(data, dict):
         if "outputs" in data and isinstance(data["outputs"], list):
             parcalar = []
@@ -104,7 +103,6 @@ def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
         )
 
         if gorsel_bytes:
-            # Görseli JPEG'e çevirip base64 olarak gönder
             img = Image.open(BytesIO(gorsel_bytes)).convert("RGB")
             buf = BytesIO()
             img.save(buf, format="JPEG", quality=85)
@@ -275,4 +273,3 @@ async def main():
     )
 
 asyncio.run(main())
-```[cite: 10]
