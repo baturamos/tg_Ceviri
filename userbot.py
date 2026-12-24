@@ -10,11 +10,11 @@ from io import BytesIO
 from PIL import Image
 from telethon import TelegramClient, events, Button
 
-# --- AYARLAR (Render Environment varsa oradan, yoksa buradan alır) ---
-API_ID = int(os.environ.get("API_ID", "32876438"))
-API_HASH = os.environ.get("API_HASH", "c8a523e7d02cc60caf7d480e0bd4b7ff")
-BOT_TOKEN = os.environ.get("BOT_TOKEN", "9086618912:AAGMRUUYokHDIxH-t5AgozOtJcnE7QKSL1Y")
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "AQ.Ab8RN6IaAwMOjrj6W_O6pAMGL-H_fJ-I6g4Wf6njOHyY6UAQBg")
+# --- AYARLAR (Render Environment'tan okunur, kod içine anahtar yazılmaz) ---
+API_ID = int(os.environ.get("API_ID", "0"))
+API_HASH = os.environ.get("API_HASH", "")
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
 
 SESSION_NAME = "batuhan_userbot"
@@ -68,7 +68,6 @@ def cince_var_mi(text):
 
 def yanit_metnini_cikar(data):
     if isinstance(data, dict):
-        # Standart generateContent yanıt formatı
         candidates = data.get("candidates", [])
         if candidates and isinstance(candidates, list):
             parts = candidates[0].get("content", {}).get("parts", [])
@@ -80,6 +79,8 @@ def yanit_metnini_cikar(data):
     return str(data)
 
 def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
+    if not GEMINI_API_KEY:
+        return "Hata: GEMINI_API_KEY tanımlı değil. Render Environment Variables kısmına ekleyin."
     try:
         ornekler = stil_ornekleri_getir()
         sistem = (
