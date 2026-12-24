@@ -20,14 +20,14 @@ BOT_TOKEN = os.environ.get("BOT_TOKEN", "9086618912:AAGMRUUYokHDIxH-t5AgozOtJcnE
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
 ENV_MODEL = os.environ.get("OPENROUTER_MODEL", "").strip()
 
+# Çince -> Türkçe çeviride en başarılı ücretsiz modeller (biri 429/404 verirse sıradakine geçer)
 TEXT_MODELS = list(dict.fromkeys([
     m for m in [
+        "google/gemma-3-27b-it:free",
+        "deepseek/deepseek-chat-v3-0324:free",
+        "google/gemma-3-12b-it:free",
         ENV_MODEL,
         "openrouter/free",
-        "google/gemma-3-27b-it:free",
-        "google/gemma-3-12b-it:free",
-        "qwen/qwen3-8b:free",
-        "mistralai/mistral-7b-instruct:free",
     ]
     if m
 ]))
@@ -112,7 +112,7 @@ def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
         "KESİN KURALLAR:\n"
         "- Asla 'Şöyle yaz:', 'Önerilen cevap:', 'Çeviri:', 'Merhaba Batuhan' gibi giriş/çıkış cümlesi veya açıklama ekleme.\n"
         "- Metnin başına veya sonuna tırnak işareti koyma.\n"
-        "- Çeviri istendiyse sadece net ve doğal Türkçesini yaz.\n"
+        "- Çeviri istendiyse sadece net, devrik olmayan ve tamamen doğal Türkçesini yaz.\n"
         "- Cevap önerisi istendiyse sadece karşı tarafa doğrudan yapıştırılıp gönderilecek samimi, doğal Türkçe mesajı yaz.\n"
         "- Aşağıdaki konuşma örneklerindeki üslubu kullan:\n"
         f"{ornekler}\n\n"
@@ -152,7 +152,7 @@ def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
             payload = {
                 "model": model,
                 "messages": messages,
-                "temperature": 0.4,
+                "temperature": 0.3,
             }
             resp = requests.post(
                 OPENROUTER_URL, headers=headers, json=payload, timeout=30
@@ -308,7 +308,7 @@ async def buton_tiklandi(event):
         sonuc = await loop.run_in_executor(
             None,
             ai_cevap_uret,
-            f"Bu mesajı/görseli net Türkçeye çevir. Rakam/hesap varsa doğruluğunu kontrol et. Sadece çeviriyi yaz, açıklama ekleme.\nMetin: {kayit['text']}",
+            f"Bu mesajı/görseli net, devrik olmayan ve doğal Türkçeye çevir. Rakam/hesap varsa doğruluğunu kontrol et. Sadece çeviriyi yaz, açıklama ekleme.\nMetin: {kayit['text']}",
             kayit["photo"],
         )
         await bot_client.send_message(kayit["chat_id"], sonuc)
