@@ -14,9 +14,8 @@ from telethon import TelegramClient, events, Button
 API_ID = int(os.environ.get("API_ID", "32876438"))
 API_HASH = os.environ.get("API_HASH", "c8a523e7d02cc60caf7d480e0bd4b7ff")
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "9086618912:AAGMRUUYokHDIxH-t5AgozOtJcnE7QKSL1Y")
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "AQ.Ab8RN6IinQrfBymcGgi0Mg33Q7SQ6fTrapMG0GSoco3e5mxAjw")
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-4-hydrogen")
-GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "AQ.Ab8RN6IaAwMOjrj6W_O6pAMGL-H_fJ-I6g4Wf6njOHyY6UAQBg")
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
 
 SESSION_NAME = "batuhan_userbot"
 BOT_SESSION = "batuhan_helper_bot"
@@ -69,20 +68,13 @@ def cince_var_mi(text):
 
 def yanit_metnini_cikar(data):
     if isinstance(data, dict):
-        if "outputs" in data and isinstance(data["outputs"], list):
-            parcalar = []
-            for out in data["outputs"]:
-                if isinstance(out, dict):
-                    if out.get("type") == "text" and out.get("text"):
-                        parcalar.append(out["text"])
-                    elif "content" in out and isinstance(out["content"], list):
-                        for c in out["content"]:
-                            if isinstance(c, dict) and c.get("text"):
-                                parcalar.append(c["text"])
+        # Standart generateContent yanıt formatı
+        candidates = data.get("candidates", [])
+        if candidates and isinstance(candidates, list):
+            parts = candidates[0].get("content", {}).get("parts", [])
+            parcalar = [p.get("text", "") for p in parts if isinstance(p, dict) and p.get("text")]
             if parcalar:
                 return "\n".join(parcalar).strip()
-        if "output" in data and isinstance(data["output"], str):
-            return data["output"].strip()
         if "text" in data and isinstance(data["text"], str):
             return data["text"].strip()
     return str(data)
@@ -102,29 +94,29 @@ def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
             f"Görev:\n{prompt_metni}"
         )
 
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
+
+        parts = [{"text": sistem}]
         if gorsel_bytes:
             img = Image.open(BytesIO(gorsel_bytes)).convert("RGB")
             buf = BytesIO()
             img.save(buf, format="JPEG", quality=85)
             b64_img = base64.b64encode(buf.getvalue()).decode("utf-8")
-            payload = {
-                "model": GEMINI_MODEL,
-                "input": [
-                    {"type": "text", "text": sistem},
-                    {"type": "image", "data": b64_img, "mime_type": "image/jpeg"}
-                ]
-            }
-        else:
-            payload = {
-                "model": GEMINI_MODEL,
-                "input": sistem
-            }
+            parts.append({
+                "inlineData": {
+                    "mimeType": "image/jpeg",
+                    "data": b64_img
+                }
+            })
 
-        headers = {
-            "Content-Type": "application/json",
-            "x-goog-api-key": GEMINI_API_KEY
+        payload = {
+            "contents": [
+                {"parts": parts}
+            ]
         }
-        resp = requests.post(GEMINI_URL, headers=headers, json=payload, timeout=60)
+
+        headers = {"Content-Type": "application/json"}
+        resp = requests.post(url, headers=headers, json=payload, timeout=60)
         if resp.status_code != 200:
             return f"API Hatası ({resp.status_code}): {resp.text}"
         return yanit_metnini_cikar(resp.json()).strip().strip('"').strip("'")
@@ -134,7 +126,7 @@ def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
 user_client = TelegramClient(SESSION_NAME, API_ID, API_HASH)
 bot_client = TelegramClient(BOT_SESSION, API_ID, API_HASH)
 
-# --- 1) CANLI GELEN ÇİNCE MESAJ / GÖRSELLERİ GİZLİCE YAKALA (DÖNGÜ KORUMALI) ---
+# --- 1) CANLI GELEN ÇİNCE MESAJ / GÖRSELLERİ GİZLİCE YAKALA ---
 @user_client.on(events.NewMessage(incoming=True))
 async def gelen_mesaj_yakala(event):
     if event.is_channel and not event.is_group:
@@ -191,7 +183,7 @@ async def kendi_stilini_ogren(event):
         conn.commit()
         son_gelen.pop(event.chat_id, None)
 
-# --- 3) BOTA YAZILAN /START VE İLETİLEN (FORWARD) ESKİ MESAJLARI YAKALA ---
+# --- 3) BOTA YAZILAN /START VE İLETİLEN (FORWARD) MESAJLARI YAKALA ---
 @bot_client.on(events.NewMessage(incoming=True))
 async def bota_iletilen_mesaj(event):
     try:
