@@ -1,6 +1,5 @@
 import os
 import re
-import time
 import base64
 import sqlite3
 import asyncio
@@ -16,42 +15,12 @@ API_ID = int(os.environ.get("API_ID", "32876438"))
 API_HASH = os.environ.get("API_HASH", "c8a523e7d02cc60caf7d480e0bd4b7ff")
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "9086618912:AAGMRUUYokHDIxH-t5AgozOtJcnE7QKSL1Y")
 
-# OpenRouter Ayarları (Sadece ücretsiz :free modeller kullanılır, para çekmez)
-OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
-ENV_MODEL = os.environ.get("OPENROUTER_MODEL", "").strip()
+# Resmi Gemini API Ayarları
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.0-flash").strip()
 
-# Çince -> Türkçe çeviride en başarılı ücretsiz modeller
-TEXT_MODELS = list(dict.fromkeys([
-    m for m in [
-        ENV_MODEL,
-        "google/gemma-3-27b-it:free",
-        "deepseek/deepseek-chat-v3-0324:free",
-        "qwen/qwen3-235b-a22b:free",
-        "openrouter/free",
-    ]
-    if m
-]))
-
-VISION_MODELS = list(dict.fromkeys([
-    m for m in [
-        "google/gemma-3-27b-it:free",
-        "google/gemma-3-12b-it:free",
-        "openrouter/free",
-    ]
-    if m
-]))
-
-OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
-
-# Kalıcı HTTP bağlantısı (her istekte tekrar el sıkışmadığı için çok daha hızlıdır)
+# Kalıcı HTTP oturumu (çok daha hızlı yanıt için)
 HTTP_SESSION = requests.Session()
-HTTP_SESSION.headers.update({
-    "Authorization": f"Bearer {OPENROUTER_API_KEY}",
-    "Content-Type": "application/json",
-})
-
-# Son çalışan en hızlı modeli hafızada tut (bir sonraki mesajda direkt onu kullanır)
-LAST_WORKING_TEXT_MODEL = None
 
 SESSION_NAME = "batuhan_userbot"
 BOT_SESSION = "batuhan_helper_bot"
@@ -90,7 +59,6 @@ CREATE TABLE IF NOT EXISTS ornekler (
 """)
 conn.commit()
 
-# Geçici hafıza ve kimlikler
 son_gelen = {}
 mesaj_hafiza = {}
 MY_ID = None
@@ -113,96 +81,72 @@ def cince_var_mi(text):
 
 
 def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
-    global LAST_WORKING_TEXT_MODEL
-    if not OPENROUTER_API_KEY:
-        return "❌ Render Environment'ta OPENROUTER_API_KEY tanımlı değil!"
+    if not GEMINI_API_KEY:
+        return "❌ Render Environment'ta GEMINI_API_KEY tanımlı değil!"
 
     ornekler = stil_ornekleri_getir()
     sistem = (
         "Sen Çince/İngilizce mesajları Türkiye'de gerçek bir insanın günlük hayatta konuşacağı "
         "şekilde doğal, akıcı ve net Türkçe'ye çeviren/yanıtlayan bir asistansın.\n\n"
         "KESİN KURALLAR:\n"
-        "- ASLA kelime kelime (motamot) veya devrik çeviri yapma. 'Büyük bir tahsil yolu', 'bir gecede', "
-        "'dengeniz', 'bakiyeniz hata yaparak dondurulmuş' gibi robotik ifadeler YASAK.\n"
-        "- Doğru çeviri örneği:\n"
-        "  Çince: 你需要交保证金解锁余额提款，你的余额因为你的错误提款被冻结，现在需要解决这个问题，一旦解锁，我已经理身份帮你申请了大额提款通道，一次性提款所有资金，这样就不会再有任何问题了\n"
-        "  Doğru Türkçe: Hatalı çekim yaptığın için bakiyen donduruldu. Çekim kilidini açmak için teminat yatırman gerekiyor, önce bu sorunu çözelim. Kilit açıldıktan sonra ben yönetici kimliğimle senin için yüksek limitli çekim kanalı açtım; tüm paranı tek seferde çekebilirsin, bir daha hiçbir sorun yaşamazsın.\n"
+        "- ASLA kelime kelime (motamot) veya devrik çeviri yapma.\n"
         "- Asla 'Çeviri:', 'Önerilen cevap:', 'Şöyle yaz:' gibi giriş/çıkış cümlesi ekleme.\n"
         "- Tırnak işareti koyma.\n"
-        "- Sadece doğrudan gönderilecek nihai Türkçe metni yaz.\n\n"
-        f"Ek konuşma tarzı örnekleri:\n{ornekler}\n\n"
+        "- Sadece doğrudan kopyalanıp gönderilecek nihai Türkçe metni yaz.\n\n"
+        f"Konuşma tarzı örnekleri:\n{ornekler}\n\n"
         f"Görev:\n{prompt_metni}"
     )
 
+    parts = [{"text": sistem}]
     if gorsel_bytes:
         img = Image.open(BytesIO(gorsel_bytes)).convert("RGB")
         buf = BytesIO()
         img.save(buf, format="JPEG", quality=85)
         b64_img = base64.b64encode(buf.getvalue()).decode("utf-8")
-        messages = [
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": sistem},
-                    {
-                        "type": "image_url",
-                        "image_url": {"url": f"data:image/jpeg;base64,{b64_img}"},
-                    },
-                ],
+        parts.append({
+            "inline_data": {
+                "mime_type": "image/jpeg",
+                "data": b64_img,
             }
-        ]
-        modeller = VISION_MODELS
-    else:
-        messages = [{"role": "user", "content": sistem}]
-        if LAST_WORKING_TEXT_MODEL and LAST_WORKING_TEXT_MODEL in TEXT_MODELS:
-            modeller = [LAST_WORKING_TEXT_MODEL] + [
-                m for m in TEXT_MODELS if m != LAST_WORKING_TEXT_MODEL
-            ]
-        else:
-            modeller = TEXT_MODELS
+        })
 
-    son_hata = None
-    for model in modeller:
-        try:
-            payload = {
-                "model": model,
-                "messages": messages,
-                "temperature": 0.3,
-            }
-            resp = HTTP_SESSION.post(
-                OPENROUTER_URL, json=payload, timeout=12
-            )
-            if resp.status_code != 200:
-                son_hata = f"OpenRouter ({model}) {resp.status_code}: {resp.text[:180]}"
-                print(son_hata)
-                time.sleep(0.2)
-                continue
+    url = (
+        f"https://generativelanguage.googleapis.com/v1beta/models/"
+        f"{GEMINI_MODEL}:generateContent?key={GEMINI_API_KEY}"
+    )
+    headers = {
+        "Content-Type": "application/json",
+        "x-goog-api-key": GEMINI_API_KEY,
+    }
+    payload = {
+        "contents": [{"parts": parts}],
+        "generationConfig": {"temperature": 0.3},
+    }
 
-            data = resp.json()
-            metin = (
-                data.get("choices", [{}])[0]
-                .get("message", {})
-                .get("content", "")
-                .strip()
-            )
-            if metin:
-                if not gorsel_bytes:
-                    LAST_WORKING_TEXT_MODEL = model
-                return metin.strip('"').strip("'")
-            son_hata = f"OpenRouter ({model}) boş yanıt döndürdü."
-        except Exception as e:
-            son_hata = f"OpenRouter ({model}) hatası: {e}"
-            print(son_hata)
-            time.sleep(0.2)
-
-    return f"❌ Tüm ücretsiz modeller başarısız: {son_hata}"
+    try:
+        resp = HTTP_SESSION.post(url, headers=headers, json=payload, timeout=20)
+        if resp.status_code != 200:
+            return f"❌ Gemini API Hatası ({resp.status_code}): {resp.text[:300]}"
+        data = resp.json()
+        metin = (
+            data.get("candidates", [{}])[0]
+            .get("content", {})
+            .get("parts", [{}])[0]
+            .get("text", "")
+            .strip()
+        )
+        if not metin:
+            return "❌ Gemini boş yanıt döndürdü."
+        return metin.strip('"').strip("'")
+    except Exception as e:
+        return f"❌ Bağlantı hatası: {e}"
 
 
 user_client = TelegramClient(SESSION_NAME, API_ID, API_HASH)
 bot_client = TelegramClient(BOT_SESSION, API_ID, API_HASH)
 
 
-# --- 1) CANLI GELEN ÇİNCE MESAJ / GÖRSELLERİ GİZLİCE YAKALA (DÖNGÜ KORUMALI) ---
+# --- 1) CANLI GELEN ÇİNCE MESAJ / GÖRSELLERİ YAKALA ---
 @user_client.on(events.NewMessage(incoming=True))
 async def gelen_mesaj_yakala(event):
     if event.is_channel and not event.is_group:
@@ -263,7 +207,7 @@ async def kendi_stilini_ogren(event):
         son_gelen.pop(event.chat_id, None)
 
 
-# --- 3) BOTA YAZILAN /START VE İLETİLEN (FORWARD) ESKİ MESAJLARI YAKALA ---
+# --- 3) BOTA YAZILAN /START VE İLETİLEN (FORWARD) MESAJLARI YAKALA ---
 @bot_client.on(events.NewMessage(incoming=True))
 async def bota_iletilen_mesaj(event):
     try:
@@ -353,7 +297,7 @@ async def main():
     BOT_ID = bot_me.id
 
     print(
-        f"Hazir! Kullanici: {me.first_name} ({MY_ID}), Bot: {bot_me.username} ({BOT_ID}) | OpenRouter: {'OK' if OPENROUTER_API_KEY else 'EKSIK'}"
+        f"Hazir! Kullanici: {me.first_name} ({MY_ID}), Bot: {bot_me.username} ({BOT_ID}) | Gemini Model: {GEMINI_MODEL}"
     )
     await asyncio.gather(
         user_client.run_until_disconnected(),
