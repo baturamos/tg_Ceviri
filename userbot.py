@@ -1,19 +1,22 @@
 import os
 import re
+import base64
 import sqlite3
 import asyncio
 import threading
+import requests
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from io import BytesIO
 from PIL import Image
 from telethon import TelegramClient, events, Button
-from google import genai
 
 # --- AYARLAR (Render Environment varsa oradan, yoksa buradan alır) ---
 API_ID = int(os.environ.get("API_ID", "32876438"))
 API_HASH = os.environ.get("API_HASH", "c8a523e7d02cc60caf7d480e0bd4b7ff")
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "9086618912:AAGMRUUYokHDIxH-t5AgozOtJcnE7QKSL1Y")
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "AQ.Ab8RN6IBmSxK4WjNqTwnVWToU_3YafPsJP5VKw1ugYTxjUN-QQ")
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "AQ.Ab8RN6IinQrfBymcGgi0Mg33Q7SQ6fTrapMG0GSoco3e5mxAjw")
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-4-hydrogen")
+GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 
 SESSION_NAME = "batuhan_userbot"
 BOT_SESSION = "batuhan_helper_bot"
@@ -34,10 +37,6 @@ def start_health_server():
     server.serve_forever()
 
 threading.Thread(target=start_health_server, daemon=True).start()
-
-# --- GEMINI ---
-ai = genai.Client(api_key=GEMINI_API_KEY)
-MODEL_NAME = "gemini-2.5-flash"
 
 # --- VERİTABANI ---
 conn = sqlite3.connect(DB_PATH, check_same_thread=False)
@@ -68,6 +67,27 @@ def stil_ornekleri_getir(limit=6):
 def cince_var_mi(text):
     return bool(text and re.search(r'[\u4e00-\u9fff]', text))
 
+def yanit_metnini_cikar(data):
+    # Interactions API yanıtındaki metni güvenli şekilde çek
+    if isinstance(data, dict):
+        if "outputs" in data and isinstance(data["outputs"], list):
+            parcalar = []
+            for out in data["outputs"]:
+                if isinstance(out, dict):
+                    if out.get("type") == "text" and out.get("text"):
+                        parcalar.append(out["text"])
+                    elif "content" in out and isinstance(out["content"], list):
+                        for c in out["content"]:
+                            if isinstance(c, dict) and c.get("text"):
+                                parcalar.append(c["text"])
+            if parcalar:
+                return "\n".join(parcalar).strip()
+        if "output" in data and isinstance(data["output"], str):
+            return data["output"].strip()
+        if "text" in data and isinstance(data["text"], str):
+            return data["text"].strip()
+    return str(data)
+
 def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
     try:
         ornekler = stil_ornekleri_getir()
@@ -77,14 +97,37 @@ def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
             "2) Müşteriye verilecek bir cevap önermen istenirse asla robotik/kurumsal/çeviri kokan cümle kurma.\n"
             "3) Sizli-bizli ama samimi, günlük konuşma dilinde yaz ('öyle söyleyeyim', 'hani', 'merak etmeyin', 'sorun olmaz' gibi doğal geçişler).\n"
             "4) Aşağıdaki gerçek konuşma örneklerindeki ağız yapısını taklit et:\n"
-            f"{ornekler}"
+            f"{ornekler}\n\n"
+            f"Görev:\n{prompt_metni}"
         )
-        icerik = [sistem, prompt_metni]
+
         if gorsel_bytes:
-            img = Image.open(BytesIO(gorsel_bytes))
-            icerik.append(img)
-        resp = ai.models.generate_content(model=MODEL_NAME, contents=icerik)
-        return resp.text.strip()
+            # Görseli JPEG'e çevirip base64 olarak gönder
+            img = Image.open(BytesIO(gorsel_bytes)).convert("RGB")
+            buf = BytesIO()
+            img.save(buf, format="JPEG", quality=85)
+            b64_img = base64.b64encode(buf.getvalue()).decode("utf-8")
+            payload = {
+                "model": GEMINI_MODEL,
+                "input": [
+                    {"type": "text", "text": sistem},
+                    {"type": "image", "data": b64_img, "mime_type": "image/jpeg"}
+                ]
+            }
+        else:
+            payload = {
+                "model": GEMINI_MODEL,
+                "input": sistem
+            }
+
+        headers = {
+            "Content-Type": "application/json",
+            "x-goog-api-key": GEMINI_API_KEY
+        }
+        resp = requests.post(GEMINI_URL, headers=headers, json=payload, timeout=60)
+        if resp.status_code != 200:
+            return f"API Hatası ({resp.status_code}): {resp.text}"
+        return yanit_metnini_cikar(resp.json())
     except Exception as e:
         return f"Bir hata oluştu: {e}"
 
@@ -94,17 +137,14 @@ bot_client = TelegramClient(BOT_SESSION, API_ID, API_HASH)
 # --- 1) CANLI GELEN ÇİNCE MESAJ / GÖRSELLERİ GİZLİCE YAKALA (DÖNGÜ KORUMALI) ---
 @user_client.on(events.NewMessage(incoming=True))
 async def gelen_mesaj_yakala(event):
-    # Kanalları atla
     if event.is_channel and not event.is_group:
         return
-    # Kendi hesabımızı veya kendi botumuzu kesinlikle yoksay
     if MY_ID and event.sender_id == MY_ID:
         return
     if BOT_ID and (event.sender_id == BOT_ID or event.chat_id == BOT_ID):
         return
 
     sender = await event.get_sender()
-    # Başka botlardan gelen mesajları yoksay (sonsuz döngü önlemi)
     if getattr(sender, "bot", False):
         return
 
