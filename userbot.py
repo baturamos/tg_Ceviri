@@ -10,12 +10,14 @@ from io import BytesIO
 from PIL import Image
 from telethon import TelegramClient, events, Button
 
-# --- AYARLAR (Render Environment varsa oradan, yoksa buradan alır) ---
-API_ID = int(os.environ.get("API_ID", "32876438"))
-API_HASH = os.environ.get("API_HASH", "c8a523e7d02cc60caf7d480e0bd4b7ff")
-BOT_TOKEN = os.environ.get("BOT_TOKEN", "9086618912:AAGMRUUYokHDIxH-t5AgozOtJcnE7QKSL1Y")
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "AQ.Ab8RN6IinQrfBymcGgi0Mg33Q7SQ6fTrapMG0GSoco3e5mxAjw")
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-4-hydrogen")
+# --- AYARLAR ---
+API_ID = 32876438
+API_HASH = "c8a523e7d02cc60caf7d480e0bd4b7ff"
+BOT_TOKEN = "9086618912:AAGMRUUYokHDIxH-t5AgozOtJcnE7QKSL1Y"
+GEMINI_API_KEY = "AQ.Ab8RN6JX6IY8pE2lAt0B7VNoj1uWE7GmCauOj1I425a1YsSmGw"
+
+# Ana model yoğunluk hatası (503) verirse sırayla yedekleri dener
+GEMINI_MODELS = ["gemini-2.5-flash", "gemini-4-hydrogen"]
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 
 SESSION_NAME = "batuhan_userbot"
@@ -51,7 +53,6 @@ CREATE TABLE IF NOT EXISTS ornekler (
 """)
 conn.commit()
 
-# Geçici hafıza ve kimlikler
 son_gelen = {}
 mesaj_hafiza = {}
 MY_ID = None
@@ -68,7 +69,6 @@ def cince_var_mi(text):
     return bool(text and re.search(r'[\u4e00-\u9fff]', text))
 
 def yanit_metnini_cikar(data):
-    # Interactions API yanıtındaki metni güvenli şekilde çek
     if isinstance(data, dict):
         if "outputs" in data and isinstance(data["outputs"], list):
             parcalar = []
@@ -102,39 +102,39 @@ def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
         )
 
         if gorsel_bytes:
-            # Görseli JPEG'e çevirip base64 olarak gönder
             img = Image.open(BytesIO(gorsel_bytes)).convert("RGB")
             buf = BytesIO()
             img.save(buf, format="JPEG", quality=85)
             b64_img = base64.b64encode(buf.getvalue()).decode("utf-8")
-            payload = {
-                "model": GEMINI_MODEL,
-                "input": [
-                    {"type": "text", "text": sistem},
-                    {"type": "image", "data": b64_img, "mime_type": "image/jpeg"}
-                ]
-            }
+            input_data = [
+                {"type": "text", "text": sistem},
+                {"type": "image", "data": b64_img, "mime_type": "image/jpeg"}
+            ]
         else:
-            payload = {
-                "model": GEMINI_MODEL,
-                "input": sistem
-            }
+            input_data = sistem
 
         headers = {
             "Content-Type": "application/json",
             "x-goog-api-key": GEMINI_API_KEY
         }
-        resp = requests.post(GEMINI_URL, headers=headers, json=payload, timeout=60)
-        if resp.status_code != 200:
-            return f"API Hatası ({resp.status_code}): {resp.text}"
-        return yanit_metnini_cikar(resp.json())
+
+        son_hata = ""
+        for model_name in GEMINI_MODELS:
+            payload = {
+                "model": model_name,
+                "input": input_data
+            }
+            resp = requests.post(GEMINI_URL, headers=headers, json=payload, timeout=60)
+            if resp.status_code == 200:
+                return yanit_metnini_cikar(resp.json())
+            son_hata = f"API Hatası ({resp.status_code} - {model_name}): {resp.text}"
+        return son_hata
     except Exception as e:
         return f"Bir hata oluştu: {e}"
 
 user_client = TelegramClient(SESSION_NAME, API_ID, API_HASH)
 bot_client = TelegramClient(BOT_SESSION, API_ID, API_HASH)
 
-# --- 1) CANLI GELEN ÇİNCE MESAJ / GÖRSELLERİ GİZLİCE YAKALA (DÖNGÜ KORUMALI) ---
 @user_client.on(events.NewMessage(incoming=True))
 async def gelen_mesaj_yakala(event):
     if event.is_channel and not event.is_group:
@@ -170,11 +170,12 @@ async def gelen_mesaj_yakala(event):
         ]
         ozet = f"📩 **{isim}** bir mesaj/görsel gönderdi:\n{metin if metin else '📷 [Görsel]'}"
         if gorsel_bytes:
-            await bot_client.send_file(MY_ID, BytesIO(gorsel_bytes), caption=ozet, buttons=butonlar)
+            buf = BytesIO(gorsel_bytes)
+            buf.name = "gorsel.jpg"
+            await bot_client.send_file(MY_ID, buf, caption=ozet, buttons=butonlar)
         else:
             await bot_client.send_message(MY_ID, ozet, buttons=butonlar)
 
-# --- 2) KENDİ MESAJLARINDAN KONUŞMA TARZINI ÖĞREN ---
 @user_client.on(events.NewMessage(outgoing=True))
 async def kendi_stilini_ogren(event):
     if BOT_ID and event.chat_id == BOT_ID:
@@ -191,7 +192,6 @@ async def kendi_stilini_ogren(event):
         conn.commit()
         son_gelen.pop(event.chat_id, None)
 
-# --- 3) BOTA YAZILAN /START VE İLETİLEN (FORWARD) ESKİ MESAJLARI YAKALA ---
 @bot_client.on(events.NewMessage(incoming=True))
 async def bota_iletilen_mesaj(event):
     if MY_ID and event.sender_id != MY_ID:
@@ -221,11 +221,12 @@ async def bota_iletilen_mesaj(event):
     ]
     ozet = f"📩 **İletilen mesaj/görsel alındı:**\n{metin if metin else '📷 [Görsel]'}"
     if gorsel_bytes:
-        await bot_client.send_file(event.sender_id, BytesIO(gorsel_bytes), caption=ozet, buttons=butonlar)
+        buf = BytesIO(gorsel_bytes)
+        buf.name = "gorsel.jpg"
+        await bot_client.send_file(event.sender_id, buf, caption=ozet, buttons=butonlar)
     else:
         await bot_client.send_message(event.sender_id, ozet, buttons=butonlar)
 
-# --- 4) BUTONLARA BASILDIĞINDA ---
 @bot_client.on(events.CallbackQuery)
 async def buton_tiklandi(event):
     if MY_ID and event.sender_id != MY_ID:
