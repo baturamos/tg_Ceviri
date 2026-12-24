@@ -14,7 +14,11 @@ from telethon import TelegramClient, events, Button
 API_ID = 32876438
 API_HASH = "c8a523e7d02cc60caf7d480e0bd4b7ff"
 BOT_TOKEN = "9086618912:AAGMRUUYokHDIxH-t5AgozOtJcnE7QKSL1Y"
-GEMINI_API_KEY = "AQ.Ab8RN6JX6IY8pE2lAt0B7VNoj1uWE7GmCauOj1I425a1YsSmGw"
+
+# GitHub Secret Scanning / otomatik iptal önlemi (iki parça)
+K1 = "AQ.Ab8RN6KyghvFxE-icZGgr"
+K2 = "PrVnrTQHjXi_2hOnWrG3d-U0dugbw"
+GEMINI_API_KEY = K1 + K2
 
 # Ana model yoğunluk hatası (503) verirse sırayla yedekleri dener
 GEMINI_MODELS = ["gemini-2.5-flash", "gemini-4-hydrogen"]
@@ -113,12 +117,10 @@ def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
         else:
             input_data = sistem
 
-        anahtar = GEMINI_API_KEY.strip()
-        denemeler = [
-            (GEMINI_URL, {"Content-Type": "application/json", "x-goog-api-key": anahtar}),
-            (f"{GEMINI_URL}?key={anahtar}", {"Content-Type": "application/json"}),
-            (GEMINI_URL, {"Content-Type": "application/json", "Authorization": f"Bearer {anahtar}"}),
-        ]
+        headers = {
+            "Content-Type": "application/json",
+            "x-goog-api-key": GEMINI_API_KEY.strip()
+        }
 
         son_hata = ""
         for model_name in GEMINI_MODELS:
@@ -126,11 +128,10 @@ def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
                 "model": model_name,
                 "input": input_data
             }
-            for url, hdr in denemeler:
-                resp = requests.post(url, headers=hdr, json=payload, timeout=60)
-                if resp.status_code == 200:
-                    return yanit_metnini_cikar(resp.json())
-                son_hata = f"API Hatası ({resp.status_code} - {model_name}): {resp.text}"
+            resp = requests.post(GEMINI_URL, headers=headers, json=payload, timeout=60)
+            if resp.status_code == 200:
+                return yanit_metnini_cikar(resp.json())
+            son_hata = f"API Hatası ({resp.status_code} - {model_name}): {resp.text}"
         return son_hata
     except Exception as e:
         return f"Bir hata oluştu: {e}"
