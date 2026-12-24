@@ -113,10 +113,12 @@ def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
         else:
             input_data = sistem
 
-        headers = {
-            "Content-Type": "application/json",
-            "x-goog-api-key": GEMINI_API_KEY
-        }
+        anahtar = GEMINI_API_KEY.strip()
+        denemeler = [
+            (GEMINI_URL, {"Content-Type": "application/json", "x-goog-api-key": anahtar}),
+            (f"{GEMINI_URL}?key={anahtar}", {"Content-Type": "application/json"}),
+            (GEMINI_URL, {"Content-Type": "application/json", "Authorization": f"Bearer {anahtar}"}),
+        ]
 
         son_hata = ""
         for model_name in GEMINI_MODELS:
@@ -124,10 +126,11 @@ def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
                 "model": model_name,
                 "input": input_data
             }
-            resp = requests.post(GEMINI_URL, headers=headers, json=payload, timeout=60)
-            if resp.status_code == 200:
-                return yanit_metnini_cikar(resp.json())
-            son_hata = f"API Hatası ({resp.status_code} - {model_name}): {resp.text}"
+            for url, hdr in denemeler:
+                resp = requests.post(url, headers=hdr, json=payload, timeout=60)
+                if resp.status_code == 200:
+                    return yanit_metnini_cikar(resp.json())
+                son_hata = f"API Hatası ({resp.status_code} - {model_name}): {resp.text}"
         return son_hata
     except Exception as e:
         return f"Bir hata oluştu: {e}"
