@@ -68,31 +68,34 @@ def cince_var_mi(text):
     return bool(text and re.search(r'[\u4e00-\u9fff]', text))
 
 def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
-    ornekler = stil_ornekleri_getir()
-    sistem = (
-        "Sen Batuhan'ın kişisel Telegram asistanısın. Görevin:\n"
-        "1) Çince metin veya görsel gelirse önce net ve doğal Türkçesini yaz (rakam/hesap varsa kontrol et).\n"
-        "2) Müşteriye verilecek bir cevap önermen istenirse asla robotik/kurumsal/çeviri kokan cümle kurma.\n"
-        "3) Sizli-bizli ama samimi, günlük konuşma dilinde yaz ('öyle söyleyeyim', 'hani', 'merak etmeyin', 'sorun olmaz' gibi doğal geçişler).\n"
-        "4) Aşağıdaki gerçek konuşma örneklerindeki ağız yapısını taklit et:\n"
-        f"{ornekler}"
-    )
-    icerik = [sistem, prompt_metni]
-    if gorsel_bytes:
-        img = Image.open(BytesIO(gorsel_bytes))
-        icerik.append(img)
-    resp = ai.models.generate_content(model=MODEL_NAME, contents=icerik)
-    return resp.text.strip()
+    try:
+        ornekler = stil_ornekleri_getir()
+        sistem = (
+            "Sen Batuhan'ın kişisel Telegram asistanısın. Görevin:\n"
+            "1) Çince metin veya görsel gelirse önce net ve doğal Türkçesini yaz (rakam/hesap varsa kontrol et).\n"
+            "2) Müşteriye verilecek bir cevap önermen istenirse asla robotik/kurumsal/çeviri kokan cümle kurma.\n"
+            "3) Sizli-bizli ama samimi, günlük konuşma dilinde yaz ('öyle söyleyeyim', 'hani', 'merak etmeyin', 'sorun olmaz' gibi doğal geçişler).\n"
+            "4) Aşağıdaki gerçek konuşma örneklerindeki ağız yapısını taklit et:\n"
+            f"{ornekler}"
+        )
+        icerik = [sistem, prompt_metni]
+        if gorsel_bytes:
+            img = Image.open(BytesIO(gorsel_bytes))
+            icerik.append(img)
+        resp = ai.models.generate_content(model=MODEL_NAME, contents=icerik)
+        return resp.text.strip()
+    except Exception as e:
+        return f"Bir hata oluştu: {e}"
 
-# İki istemci: biri senin hesabın (gizlice izler), biri butonlu yardımcı bot (sadece sana yazar)
 user_client = TelegramClient(SESSION_NAME, API_ID, API_HASH)
 bot_client = TelegramClient(BOT_SESSION, API_ID, API_HASH)
 
+# --- 1) CANLI GELEN ÇİNCE MESAJ / GÖRSELLERİ GİZLİCE YAKALA ---
 @user_client.on(events.NewMessage(incoming=True))
 async def gelen_mesaj_yakala(event):
     if event.is_channel and not event.is_group:
         return
-    if event.sender_id == MY_ID:
+    if MY_ID and event.sender_id == MY_ID:
         return
 
     metin = (event.raw_text or "").strip()
@@ -122,6 +125,7 @@ async def gelen_mesaj_yakala(event):
         else:
             await bot_client.send_message(MY_ID, ozet, buttons=butonlar)
 
+# --- 2) KENDİ MESAJLARINDAN KONUŞMA TARZINI ÖĞREN ---
 @user_client.on(events.NewMessage(outgoing=True))
 async def kendi_stilini_ogren(event):
     metin = (event.raw_text or "").strip()
@@ -136,9 +140,44 @@ async def kendi_stilini_ogren(event):
         conn.commit()
         son_gelen.pop(event.chat_id, None)
 
+# --- 3) BOTA YAZILAN /START VE İLETİLEN (FORWARD) ESKİ MESAJLARI YAKALA ---
+@bot_client.on(events.NewMessage(incoming=True))
+async def bota_iletilen_mesaj(event):
+    if MY_ID and event.sender_id != MY_ID:
+        return
+    metin = (event.raw_text or "").strip()
+    if metin == "/start":
+        await event.reply(
+            "Hazırım! ✅\n"
+            "• Yeni gelen Çince mesaj ve görseller buraya otomatik düşer.\n"
+            "• Eski bir mesajı veya ekran görüntüsünü bana **İlet (Forward)** yaparsan hemen altına çeviri ve cevap önerisi butonlarını çıkarırım."
+        )
+        return
+
+    gorsel_bytes = await event.download_media(bytes) if event.photo else None
+    key = f"fwd_{event.id}"
+    mesaj_hafiza[key] = {
+        "chat_id": event.sender_id,
+        "sender": "İletilen",
+        "text": metin,
+        "photo": gorsel_bytes
+    }
+    butonlar = [
+        [
+            Button.inline("🇹🇷 Çevir / Hesapla", data=f"tr:{key}"),
+            Button.inline("💡 Cevap Öner", data=f"re:{key}")
+        ]
+    ]
+    ozet = f"📩 **İletilen mesaj/görsel alındı:**\n{metin if metin else '📷 [Görsel]'}"
+    if gorsel_bytes:
+        await bot_client.send_file(event.sender_id, BytesIO(gorsel_bytes), caption=ozet, buttons=butonlar)
+    else:
+        await bot_client.send_message(event.sender_id, ozet, buttons=butonlar)
+
+# --- 4) BUTONLARA BASILDIĞINDA ---
 @bot_client.on(events.CallbackQuery)
 async def buton_tiklandi(event):
-    if event.sender_id != MY_ID:
+    if MY_ID and event.sender_id != MY_ID:
         return
     veri = event.data.decode("utf-8")
     if ":" not in veri:
@@ -155,14 +194,14 @@ async def buton_tiklandi(event):
             f"Bu mesajı/görseli net Türkçeye çevir. Rakam/hesap varsa doğruluğunu kontrol et.\nMetin: {kayit['text']}",
             gorsel_bytes=kayit["photo"]
         )
-        await bot_client.send_message(MY_ID, f"🇹🇷 **Çeviri / Analiz ({kayit['sender']}):**\n{sonuc}")
+        await bot_client.send_message(event.sender_id, f"🇹🇷 **Çeviri / Analiz ({kayit['sender']}):**\n{sonuc}")
     elif islem == "re":
         sonuc = ai_cevap_uret(
             f"Müşteri şunu yazdı / bu görseli attı. Buna benim ağız yapımda, doğal ve doğrudan kopyalayıp atabileceğim bir cevap yaz.\n"
             f"Müşteri mesajı: {kayit['text']}",
             gorsel_bytes=kayit["photo"]
         )
-        await bot_client.send_message(MY_ID, f"💡 **Önerilen Cevap ({kayit['sender']}):**\n{sonuc}")
+        await bot_client.send_message(event.sender_id, f"💡 **Önerilen Cevap ({kayit['sender']}):**\n{sonuc}")
 
 async def main():
     global MY_ID
