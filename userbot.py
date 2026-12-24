@@ -20,13 +20,13 @@ BOT_TOKEN = os.environ.get("BOT_TOKEN", "9086618912:AAGMRUUYokHDIxH-t5AgozOtJcnE
 OPENROUTER_API_KEY = os.environ.get("OPENROUTER_API_KEY", "").strip()
 ENV_MODEL = os.environ.get("OPENROUTER_MODEL", "").strip()
 
-# Çince -> Türkçe çeviride en başarılı ücretsiz modeller (biri 429/404 verirse sıradakine geçer)
+# Çince -> Türkçe çeviride en başarılı ücretsiz modeller
 TEXT_MODELS = list(dict.fromkeys([
     m for m in [
-        "deepseek/deepseek-chat-v3-0324:free",
-        "google/gemma-3-27b-it:free",
-        "qwen/qwen3-235b-a22b:free",
         ENV_MODEL,
+        "google/gemma-3-27b-it:free",
+        "deepseek/deepseek-chat-v3-0324:free",
+        "qwen/qwen3-235b-a22b:free",
         "openrouter/free",
     ]
     if m
@@ -42,6 +42,16 @@ VISION_MODELS = list(dict.fromkeys([
 ]))
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+
+# Kalıcı HTTP bağlantısı (her istekte tekrar el sıkışmadığı için çok daha hızlıdır)
+HTTP_SESSION = requests.Session()
+HTTP_SESSION.headers.update({
+    "Authorization": f"Bearer {OPENROUTER_API_KEY}",
+    "Content-Type": "application/json",
+})
+
+# Son çalışan en hızlı modeli hafızada tut (bir sonraki mesajda direkt onu kullanır)
+LAST_WORKING_TEXT_MODEL = None
 
 SESSION_NAME = "batuhan_userbot"
 BOT_SESSION = "batuhan_helper_bot"
@@ -103,6 +113,7 @@ def cince_var_mi(text):
 
 
 def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
+    global LAST_WORKING_TEXT_MODEL
     if not OPENROUTER_API_KEY:
         return "❌ Render Environment'ta OPENROUTER_API_KEY tanımlı değil!"
 
@@ -143,12 +154,12 @@ def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
         modeller = VISION_MODELS
     else:
         messages = [{"role": "user", "content": sistem}]
-        modeller = TEXT_MODELS
-
-    headers = {
-        "Authorization": f"Bearer {OPENROUTER_API_KEY}",
-        "Content-Type": "application/json",
-    }
+        if LAST_WORKING_TEXT_MODEL and LAST_WORKING_TEXT_MODEL in TEXT_MODELS:
+            modeller = [LAST_WORKING_TEXT_MODEL] + [
+                m for m in TEXT_MODELS if m != LAST_WORKING_TEXT_MODEL
+            ]
+        else:
+            modeller = TEXT_MODELS
 
     son_hata = None
     for model in modeller:
@@ -158,13 +169,13 @@ def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
                 "messages": messages,
                 "temperature": 0.3,
             }
-            resp = requests.post(
-                OPENROUTER_URL, headers=headers, json=payload, timeout=30
+            resp = HTTP_SESSION.post(
+                OPENROUTER_URL, json=payload, timeout=12
             )
             if resp.status_code != 200:
-                son_hata = f"OpenRouter ({model}) {resp.status_code}: {resp.text[:200]}"
+                son_hata = f"OpenRouter ({model}) {resp.status_code}: {resp.text[:180]}"
                 print(son_hata)
-                time.sleep(1.5)
+                time.sleep(0.2)
                 continue
 
             data = resp.json()
@@ -175,12 +186,14 @@ def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
                 .strip()
             )
             if metin:
+                if not gorsel_bytes:
+                    LAST_WORKING_TEXT_MODEL = model
                 return metin.strip('"').strip("'")
             son_hata = f"OpenRouter ({model}) boş yanıt döndürdü."
         except Exception as e:
             son_hata = f"OpenRouter ({model}) hatası: {e}"
             print(son_hata)
-            time.sleep(1.5)
+            time.sleep(0.2)
 
     return f"❌ Tüm ücretsiz modeller başarısız: {son_hata}"
 
@@ -308,22 +321,25 @@ async def buton_tiklandi(event):
 
     await event.answer("Hazırlanıyor...")
     loop = asyncio.get_running_loop()
-    if islem == "tr":
-        sonuc = await loop.run_in_executor(
-            None,
-            ai_cevap_uret,
-            f"Bu mesajı/görseli net, devrik olmayan ve doğal Türkçeye çevir. Rakam/hesap varsa doğruluğunu kontrol et. Sadece çeviriyi yaz, açıklama ekleme.\nMetin: {kayit['text']}",
-            kayit["photo"],
-        )
-        await bot_client.send_message(kayit["chat_id"], sonuc)
-    elif islem == "re":
-        sonuc = await loop.run_in_executor(
-            None,
-            ai_cevap_uret,
-            f"Aşağıdaki mesaja/görsele benim ağız yapımda, doğal bir cevap yaz. Sadece kopyalayıp gönderilecek mesajın kendisini yaz, başka hiçbir şey yazma.\nMüşteri mesajı: {kayit['text']}",
-            kayit["photo"],
-        )
-        await bot_client.send_message(kayit["chat_id"], sonuc)
+    try:
+        if islem == "tr":
+            sonuc = await loop.run_in_executor(
+                None,
+                ai_cevap_uret,
+                f"Bu mesajı/görseli net, devrik olmayan ve doğal Türkçeye çevir. Rakam/hesap varsa doğruluğunu kontrol et. Sadece çeviriyi yaz, açıklama ekleme.\nMetin: {kayit['text']}",
+                kayit["photo"],
+            )
+            await bot_client.send_message(kayit["chat_id"], sonuc)
+        elif islem == "re":
+            sonuc = await loop.run_in_executor(
+                None,
+                ai_cevap_uret,
+                f"Aşağıdaki mesaja/görsele benim ağız yapımda, doğal bir cevap yaz. Sadece kopyalayıp gönderilecek mesajın kendisini yaz, başka hiçbir şey yazma.\nMüşteri mesajı: {kayit['text']}",
+                kayit["photo"],
+            )
+            await bot_client.send_message(kayit["chat_id"], sonuc)
+    except Exception as e:
+        await bot_client.send_message(kayit["chat_id"], f"❌ Hata: {e}")
 
 
 async def main():
