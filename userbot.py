@@ -9,11 +9,13 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 from io import BytesIO
 from PIL import Image
 from telethon import TelegramClient, events, Button
+from telethon.sessions import StringSession
 
 # --- AYARLAR (Render Environment varsa oradan, yoksa buradan alır) ---
 API_ID = int(os.environ.get("API_ID", "32876438"))
 API_HASH = os.environ.get("API_HASH", "c8a523e7d02cc60caf7d480e0bd4b7ff")
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "9086618912:AAGMRUUYokHDIxH-t5AgozOtJcnE7QKSL1Y")
+TG_SESSION = os.environ.get("TG_SESSION", "").strip()
 
 # Resmi Gemini API Ayarları
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
@@ -33,7 +35,6 @@ HTTP_SESSION.headers.update({
     "x-goog-api-key": GEMINI_API_KEY,
 })
 
-SESSION_NAME = "batuhan_userbot"
 BOT_SESSION = "batuhan_helper_bot"
 DB_PATH = "stil_hafiza.db"
 
@@ -157,69 +158,72 @@ def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
     return f"❌ {son_hata}"
 
 
-user_client = TelegramClient(SESSION_NAME, API_ID, API_HASH)
+# Userbot StringSession ile başlar (Render sıfırlansa bile kapanmaz)
+user_client = TelegramClient(
+    StringSession(TG_SESSION), API_ID, API_HASH
+) if TG_SESSION else None
 bot_client = TelegramClient(BOT_SESSION, API_ID, API_HASH)
 
 
 # --- 1) CANLI GELEN ÇİNCE MESAJ / GÖRSELLERİ YAKALA ---
-@user_client.on(events.NewMessage(incoming=True))
-async def gelen_mesaj_yakala(event):
-    if event.is_channel and not event.is_group:
-        return
-    if MY_ID and event.sender_id == MY_ID:
-        return
-    if BOT_ID and (event.sender_id == BOT_ID or event.chat_id == BOT_ID):
-        return
+def register_user_handlers():
+    @user_client.on(events.NewMessage(incoming=True))
+    async def gelen_mesaj_yakala(event):
+        if event.is_channel and not event.is_group:
+            return
+        if MY_ID and event.sender_id == MY_ID:
+            return
+        if BOT_ID and (event.sender_id == BOT_ID or event.chat_id == BOT_ID):
+            return
 
-    sender = await event.get_sender()
-    if getattr(sender, "bot", False):
-        return
+        sender = await event.get_sender()
+        if getattr(sender, "bot", False):
+            return
 
-    metin = (event.raw_text or "").strip()
-    if metin:
-        son_gelen[event.chat_id] = metin
+        metin = (event.raw_text or "").strip()
+        if metin:
+            son_gelen[event.chat_id] = metin
 
-    gorsel_bytes = await event.download_media(bytes) if event.photo else None
-    if cince_var_mi(metin) or gorsel_bytes:
-        isim = getattr(sender, "first_name", "Bilinmeyen")
-        key = f"{event.chat_id}_{event.id}"
-        mesaj_hafiza[key] = {
-            "chat_id": MY_ID,
-            "sender": isim,
-            "text": metin,
-            "photo": gorsel_bytes,
-        }
-        butonlar = [
-            [
-                Button.inline("🇹🇷 Çevir / Hesapla", data=f"tr:{key}"),
-                Button.inline("💡 Cevap Öner", data=f"re:{key}"),
+        gorsel_bytes = await event.download_media(bytes) if event.photo else None
+        if cince_var_mi(metin) or gorsel_bytes:
+            isim = getattr(sender, "first_name", "Bilinmeyen")
+            key = f"{event.chat_id}_{event.id}"
+            mesaj_hafiza[key] = {
+                "chat_id": MY_ID,
+                "sender": isim,
+                "text": metin,
+                "photo": gorsel_bytes,
+            }
+            butonlar = [
+                [
+                    Button.inline("🇹🇷 Çevir / Hesapla", data=f"tr:{key}"),
+                    Button.inline("💡 Cevap Öner", data=f"re:{key}"),
+                ]
             ]
-        ]
-        ozet = f"📩 **{isim}** bir mesaj/görsel gönderdi:\n{metin if metin else '📷 [Görsel]'}"
-        if gorsel_bytes:
-            await bot_client.send_file(
-                MY_ID, BytesIO(gorsel_bytes), caption=ozet, buttons=butonlar
+            ozet = f"📩 **{isim}** bir mesaj/görsel gönderdi:\n{metin if metin else '📷 [Görsel]'}"
+            if gorsel_bytes:
+                await bot_client.send_file(
+                    MY_ID, BytesIO(gorsel_bytes), caption=ozet, buttons=butonlar
+                )
+            else:
+                await bot_client.send_message(MY_ID, ozet, buttons=butonlar)
+
+    # --- 2) KENDİ MESAJLARINDAN KONUŞMA TARZINI ÖĞREN ---
+    @user_client.on(events.NewMessage(outgoing=True))
+    async def kendi_stilini_ogren(event):
+        if BOT_ID and event.chat_id == BOT_ID:
+            return
+        metin = (event.raw_text or "").strip()
+        if not metin or metin.startswith("."):
+            return
+        onceki = son_gelen.get(event.chat_id)
+        if onceki and len(metin) > 3:
+            cur.execute(
+                "INSERT INTO ornekler (chat_id, gelen_mesaj, benim_cevabim) VALUES (?, ?, ?)",
+                (event.chat_id, onceki, metin),
             )
-        else:
-            await bot_client.send_message(MY_ID, ozet, buttons=butonlar)
-
-
-# --- 2) KENDİ MESAJLARINDAN KONUŞMA TARZINI ÖĞREN ---
-@user_client.on(events.NewMessage(outgoing=True))
-async def kendi_stilini_ogren(event):
-    if BOT_ID and event.chat_id == BOT_ID:
-        return
-    metin = (event.raw_text or "").strip()
-    if not metin or metin.startswith("."):
-        return
-    onceki = son_gelen.get(event.chat_id)
-    if onceki and len(metin) > 3:
-        cur.execute(
-            "INSERT INTO ornekler (chat_id, gelen_mesaj, benim_cevabim) VALUES (?, ?, ?)",
-            (event.chat_id, onceki, metin),
-        )
-        conn.commit()
-        son_gelen.pop(event.chat_id, None)
+            conn.commit()
+            son_gelen.pop(event.chat_id, None)
 
 
 # --- 3) BOTA YAZILAN /START VE İLETİLEN (FORWARD) MESAJLARI YAKALA ---
@@ -303,21 +307,31 @@ async def buton_tiklandi(event):
 
 async def main():
     global MY_ID, BOT_ID
-    await user_client.start()
-    me = await user_client.get_me()
-    MY_ID = me.id
+    tasks = []
+
+    if user_client:
+        register_user_handlers()
+        await user_client.connect()
+        if await user_client.is_user_authorized():
+            me = await user_client.get_me()
+            MY_ID = me.id
+            print(f"Userbot baglandi: {me.first_name} ({MY_ID})", flush=True)
+            tasks.append(user_client.run_until_disconnected())
+        else:
+            print("UYARI: TG_SESSION gecersiz veya suresi dolmus!", flush=True)
+    else:
+        print("UYARI: TG_SESSION tanimli degil, sadece bot modu calisiyor.", flush=True)
 
     await bot_client.start(bot_token=BOT_TOKEN)
     bot_me = await bot_client.get_me()
     BOT_ID = bot_me.id
-
     print(
-        f"Hazir! Kullanici: {me.first_name} ({MY_ID}), Bot: {bot_me.username} ({BOT_ID}) | Modeller: {', '.join(MODEL_LIST)}"
+        f"Hazir! Bot: @{bot_me.username} ({BOT_ID}) | Modeller: {', '.join(MODEL_LIST)}",
+        flush=True,
     )
-    await asyncio.gather(
-        user_client.run_until_disconnected(),
-        bot_client.run_until_disconnected(),
-    )
+    tasks.append(bot_client.run_until_disconnected())
+
+    await asyncio.gather(*tasks)
 
 
 asyncio.run(main())
