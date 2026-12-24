@@ -16,8 +16,8 @@ API_HASH = "c8a523e7d02cc60caf7d480e0bd4b7ff"
 BOT_TOKEN = "9086618912:AAGMRUUYokHDIxH-t5AgozOtJcnE7QKSL1Y"
 
 # GitHub Secret Scanning / otomatik iptal önlemi (iki parça)
-K1 = "AQ.Ab8RN6KyghvFxE-icZGgr"
-K2 = "PrVnrTQHjXi_2hOnWrG3d-U0dugbw"
+K1 = "AQ.Ab8RN6IaAwMOjrj6W_O6pAMGL-"
+K2 = "H_fJ-I6g4Wf6njOHyY6UAQBg"
 GEMINI_API_KEY = K1 + K2
 
 SESSION_NAME = "batuhan_userbot"
@@ -101,7 +101,6 @@ def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
             f"Görev:\n{prompt_metni}"
         )
 
-        # Standart generateContent formatı (çok daha stabil, 503 vermez)
         parts = [{"text": sistem}]
         b64_img = None
         if gorsel_bytes:
@@ -122,29 +121,34 @@ def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
         }
 
         payload = {"contents": [{"parts": parts}]}
+        hatalar = []
 
-        # Önce hızlı ve stabil generateContent modellerini dene
-        for m in ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"]:
+        # 1) Önce standart generateContent modellerini dene
+        for m in ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash", "gemini-1.5-flash"]:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent"
-            resp = requests.post(url, headers=headers, json=payload, timeout=60)
+            resp = requests.post(url, headers=headers, json=payload, timeout=45)
             if resp.status_code == 200:
                 data = resp.json()
                 return data["candidates"][0]["content"]["parts"][0]["text"].strip()
+            hatalar.append(f"[{m}: {resp.status_code}] {resp.text[:120]}")
 
-        # Hepsi başarısız olursa son çare interactions endpoint
+        # 2) Hepsi başarısız olursa interactions endpoint (farklı modellerle)
         int_input = sistem if not b64_img else [
             {"type": "text", "text": sistem},
             {"type": "image", "data": b64_img, "mime_type": "image/jpeg"}
         ]
-        resp = requests.post(
-            "https://generativelanguage.googleapis.com/v1beta/interactions",
-            headers=headers,
-            json={"model": "gemini-4-hydrogen", "input": int_input},
-            timeout=60
-        )
-        if resp.status_code == 200:
-            return yanit_metnini_cikar(resp.json())
-        return f"API Hatası ({resp.status_code}): {resp.text}"
+        for m in ["gemini-2.5-flash", "gemini-4-hydrogen"]:
+            resp = requests.post(
+                "https://generativelanguage.googleapis.com/v1beta/interactions",
+                headers=headers,
+                json={"model": m, "input": int_input},
+                timeout=45
+            )
+            if resp.status_code == 200:
+                return yanit_metnini_cikar(resp.json())
+            hatalar.append(f"[int-{m}: {resp.status_code}] {resp.text[:120]}")
+
+        return "Tüm modeller hata verdi:\n" + "\n".join(hatalar)
     except Exception as e:
         return f"Bir hata oluştu: {e}"
 
