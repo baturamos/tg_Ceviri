@@ -78,7 +78,7 @@ MY_ID = None
 BOT_ID = None
 
 
-def stil_ornekleri_getir(limit=5):
+def stil_ornekleri_getir(limit=6):
     cur.execute(
         "SELECT gelen_mesaj, benim_cevabim FROM ornekler ORDER BY id DESC LIMIT ?",
         (limit,),
@@ -97,20 +97,40 @@ def para_birimi_duzelt(text):
     return re.sub(r"\bTL\b", "lira", text, flags=re.IGNORECASE).strip()
 
 
-def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
+def _butonlar(key):
+    return [
+        [
+            Button.inline("🇹🇷 Çevir / Hesapla", data=f"tr:{key}"),
+            Button.inline("💡 Cevap Öner", data=f"re:{key}"),
+        ],
+        [
+            Button.inline("🤖 Copilot Cevap", data=f"cp:{key}"),
+            Button.inline("🎯 2 Alternatif", data=f"alt:{key}"),
+        ],
+    ]
+
+
+def ai_cevap_uret(prompt_metni, gorsel_bytes=None, temperature=0.45):
     if not GEMINI_API_KEY:
         return "❌ Render Environment'ta GEMINI_API_KEY tanımlı değil!"
 
     ornekler = stil_ornekleri_getir()
     sistem = (
         "Sen Çince/İngilizce mesajları ve görselleri Türkiye'de çok sıcakkanlı, güven veren, "
-        "güler yüzlü ve doğal konuşan bir müşteri hizmetleri yetkilisi gibi Türkçeye çeviren "
+        "güler yüzlü ve doğal konuşan bir müşteri hizmetleri yetkilisi / Copilot gibi Türkçeye çeviren "
         "ve yanıtlayan bir asistansın.\n\n"
+        "UZMANLIK & BAĞLAM:\n"
+        "- Karşıdaki kişiler genellikle Çince veya çeviri kullanarak yazan iş ortakları/ekip arkadaşlarıdır.\n"
+        "- Türkiye'deki yerel kültür, günlük rutinler (sabah 08:00 karşılama mesajları, haftanın gününe göre "
+        "mesajlar, Cuma gününün dini/özel anlamı), Ramazan Bayramı ve Kurban Bayramı gibi bayramlar hakkında "
+        "pratik ve doğru yanıtlar verirsin.\n"
+        "- Ayrıca ödeme, gecikme, banka veya müşteri iletişimi gibi konularda doğrudan kullanılabilecek "
+        "sıcak ama profesyonel yönlendirme mesajları hazırlarsın.\n\n"
         "KESİN KURALLAR:\n"
         "- ASLA kelime kelime (motamot) veya devrik çeviri yapma. Cümleyi istediğin gibi yeniden kurgula; "
         "yeter ki asıl anlatılmak istenen mesaj, bilgi veya rica birebir korunsun.\n"
-        "- Üslubun kesinlikle 'siz'li bizli, saygılı ama soğuk/resmi olmayan; sanki karşındakiyle "
-        "telefonda samimi ve yardımcı olmaya odaklı konuşuyormuşsun gibi sıcak ve doğal olsun.\n"
+        "- Kesinlikle 'sen' (sana, yapıyorsun, merak etme) KULLANMA; her zaman 'siz' "
+        "(size, yapıyorsunuz, merak etmeyin) diliyle konuş.\n"
         "- Robotik veya kitabi müşteri hizmetleri klişeleri (örn. 'Size yardımcı olmaktan memnuniyet duyarım') "
         "yerine günlük konuşmada gerçekten kullanılan akıcı ve sıcak ifadeler seç.\n"
         "- Para birimlerini asla 'tele' yazma; 'TL' geçiyorsa 'lira' olarak yaz (örn. 1000 TL -> bin lira).\n"
@@ -137,7 +157,7 @@ def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
 
     payload = {
         "contents": [{"parts": parts}],
-        "generationConfig": {"temperature": 0.45},
+        "generationConfig": {"temperature": temperature},
     }
 
     son_hata = None
@@ -148,7 +168,7 @@ def ai_cevap_uret(prompt_metni, gorsel_bytes=None):
         )
         for _ in range(2):
             try:
-                resp = HTTP_SESSION.post(url, json=payload, timeout=12)
+                resp = HTTP_SESSION.post(url, json=payload, timeout=15)
                 if resp.status_code == 200:
                     data = resp.json()
                     metin = (
@@ -208,26 +228,20 @@ def register_user_handlers():
                 "text": metin,
                 "photo": gorsel_bytes,
             }
-            butonlar = [
-                [
-                    Button.inline("🇹🇷 Çevir / Hesapla", data=f"tr:{key}"),
-                    Button.inline("💡 Cevap Öner", data=f"re:{key}"),
-                ]
-            ]
             ozet = f"📩 **{isim}** bir mesaj/görsel gönderdi:\n{metin if metin else '📷 [Görsel]'}"
             if gorsel_bytes:
                 await bot_client.send_file(
-                    MY_ID, BytesIO(gorsel_bytes), caption=ozet, buttons=butonlar
+                    MY_ID, BytesIO(gorsel_bytes), caption=ozet, buttons=_butonlar(key)
                 )
             else:
-                await bot_client.send_message(MY_ID, ozet, buttons=butonlar)
+                await bot_client.send_message(MY_ID, ozet, buttons=_butonlar(key))
 
     @user_client.on(events.NewMessage(outgoing=True))
     async def kendi_stilini_ogren(event):
         if BOT_ID and event.chat_id == BOT_ID:
             return
         metin = (event.raw_text or "").strip()
-        if not metin or metin.startswith("."):
+        if not metin or metin.startswith(".") or metin.startswith("/"):
             return
         onceki = son_gelen.get(event.chat_id)
         if onceki and len(metin) > 3:
@@ -248,8 +262,27 @@ async def bota_iletilen_mesaj(event):
         metin = (event.raw_text or "").strip()
         if metin == "/start":
             await event.reply(
-                "Hazırım! Bana bir mesaj veya görsel ilet, hemen çeviri ve cevap butonlarını çıkarayım."
+                "Hazırım! Bana bir mesaj veya görsel ilet; hemen **Çevir / Hesapla**, "
+                "**Cevap Öner**, **Copilot Cevap** ve **2 Alternatif** butonlarını çıkarayım.\n\n"
+                "Doğrudan Copilot'a sormak için: `/sor sorunuz`"
             )
+            return
+
+        if metin.lower().startswith("/sor "):
+            soru = metin[5:].strip()
+            if not soru:
+                await event.reply("Kullanım: `/sor cuma günü sabah 8 de ne yazayım`")
+                return
+            loop = asyncio.get_running_loop()
+            yanit = await loop.run_in_executor(
+                None,
+                ai_cevap_uret,
+                f"Kullanıcı sana şu soruyu sordu veya bu konuda hazır müşteri mesajı istiyor. "
+                f"Doğrudan kullanılabilecek sıcak, samimi ve 'siz'li bizli bir yanıt ver:\n{soru}",
+                None,
+                0.45,
+            )
+            await event.reply(yanit)
             return
 
         gorsel_bytes = await event.download_media(bytes) if event.photo else None
@@ -263,19 +296,13 @@ async def bota_iletilen_mesaj(event):
             "text": metin,
             "photo": gorsel_bytes,
         }
-        butonlar = [
-            [
-                Button.inline("🇹🇷 Çevir / Hesapla", data=f"tr:{key}"),
-                Button.inline("💡 Cevap Öner", data=f"re:{key}"),
-            ]
-        ]
         ozet = f"📩 İletilen mesaj alındı:\n{metin if metin else '📷 [Görsel]'}"
         if gorsel_bytes:
             await bot_client.send_file(
-                event.chat_id, BytesIO(gorsel_bytes), caption=ozet, buttons=butonlar
+                event.chat_id, BytesIO(gorsel_bytes), caption=ozet, buttons=_butonlar(key)
             )
         else:
-            await bot_client.send_message(event.chat_id, ozet, buttons=butonlar)
+            await bot_client.send_message(event.chat_id, ozet, buttons=_butonlar(key))
     except Exception as e:
         print(f"İletilen mesaj hatası: {e}", flush=True)
 
@@ -300,6 +327,7 @@ async def buton_tiklandi(event):
                 ai_cevap_uret,
                 f"Bu mesajı/görseli kelime kelime çevirmeden, anlamını birebir koruyarak sıcak, samimi ve 'siz'li bizli bir müşteri hizmetleri yetkilisi gibi doğal Türkçeye çevir. Rakam/hesap varsa doğruluğunu kontrol et. Sadece çeviriyi yaz, açıklama ekleme.\nMetin: {kayit['text']}",
                 kayit["photo"],
+                0.35,
             )
             await bot_client.send_message(kayit["chat_id"], sonuc)
         elif islem == "re":
@@ -308,6 +336,25 @@ async def buton_tiklandi(event):
                 ai_cevap_uret,
                 f"Aşağıdaki mesaja/görsele sıcak, samimi, güven veren ve 'siz'li bizli bir müşteri hizmetleri yetkilisi ağzıyla doğal bir cevap yaz. Sadece kopyalayıp gönderilecek mesajın kendisini yaz, başka hiçbir şey yazma.\nMüşteri mesajı: {kayit['text']}",
                 kayit["photo"],
+                0.45,
+            )
+            await bot_client.send_message(kayit["chat_id"], sonuc)
+        elif islem == "cp":
+            sonuc = await loop.run_in_executor(
+                None,
+                ai_cevap_uret,
+                f"Aşağıdaki mesaja/görsele doğrudan kopyalayıp gönderebileceğim, sıcak, samimi, güven veren ve 'siz'li bizli bir Copilot cevabı yaz. Yerel kültür, bayramlar, cuma günü veya karşılama rutini gibi bir soru varsa net ve doğru yanıtla.\nGelen mesaj: {kayit['text']}",
+                kayit["photo"],
+                0.45,
+            )
+            await bot_client.send_message(kayit["chat_id"], sonuc)
+        elif islem == "alt":
+            sonuc = await loop.run_in_executor(
+                None,
+                ai_cevap_uret,
+                f"Aşağıdaki mesaja/görsele 'siz'li bizli, sıcak ve doğal Türkçe ile 2 farklı cevap alternatifi yaz. 1. seçenek daha kısa ve pratik, 2. seçenek biraz daha açıklayıcı ve sıcak olsun. Sadece numaralandırılmış 2 mesajı yaz.\nGelen mesaj: {kayit['text']}",
+                kayit["photo"],
+                0.55,
             )
             await bot_client.send_message(kayit["chat_id"], sonuc)
     except Exception as e:
